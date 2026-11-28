@@ -1,16 +1,13 @@
-//! Raw block IPC and fixed boot resource contract; no hardware implementation.
-use crate::{Error, Result, abi::{CUSTOM_BIT, Message}};
+use crate::abi::{CUSTOM_OPERATION_BIT, Message};
+use crate::error::{Error, Result};
 
-pub const INFO: usize = CUSTOM_BIT | 0x400;
-pub const READ_BLOCK: usize = CUSTOM_BIT | 0x401;
-pub const WRITE_BLOCK: usize = CUSTOM_BIT | 0x402;
-pub const FLUSH: usize = CUSTOM_BIT | 0x403;
-/// Kernel-only progress notification; args[0] is a coalesced flush-due boolean.
-pub const POLL: usize = CUSTOM_BIT | 0x404;
+// Operations
+pub const INFO: usize = CUSTOM_OPERATION_BIT | 0x400;
+pub const READ_BLOCK: usize = CUSTOM_OPERATION_BIT | 0x401;
+pub const WRITE_BLOCK: usize = CUSTOM_OPERATION_BIT | 0x402;
+pub const FLUSH: usize = CUSTOM_OPERATION_BIT | 0x403;
+pub const POLL: usize = CUSTOM_OPERATION_BIT | 0x404;
 
-/// Page-aligned, physically contiguous boot reservation. Queue layout and
-/// address translation are private to BLK. The reservation is never reclaimed
-/// during this boot, including after server exit or failed exec.
 pub const DMA_WORKSPACE_BYTES: usize = 8192;
 pub const DMA_BOUNCE_BYTES: usize = 4096;
 
@@ -51,7 +48,6 @@ pub fn block_index(low: usize, high: usize) -> Result<u64> {
     Ok(u64::from(low) | (u64::from(high) << 32))
 }
 
-/// Validate wire shape only. Authorization and device geometry are server checks.
 pub fn validate(message: &Message) -> Result<()> {
     let a = message.args;
     let valid = match message.operation {

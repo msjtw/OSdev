@@ -1,6 +1,6 @@
 use core::ffi::{CStr, c_char};
 
-use crate::{Error, Result};
+use crate::error::{Error, Result};
 
 pub const STACK_ALIGNMENT: usize = 16;
 pub const HEAP_ALIGNMENT: usize = 4096;
@@ -64,6 +64,7 @@ impl Args {
     }
 }
 
+// specify start function and optional panic handler
 #[cfg(all(
     feature = "userspace",
     any(target_arch = "riscv32", target_arch = "riscv64")
@@ -82,19 +83,20 @@ macro_rules! entry {
         #[unsafe(link_section = ".text.entry")]
         pub unsafe extern "C" fn _start() -> ! {
             core::arch::naked_asm!(
-                ".option push",
-                ".option norelax",
-                "la gp, __global_pointer$",
-                ".option pop",
-                "mv a0, sp",
-                "tail {entry}",
-                entry = sym __server_entry,
+                "
+                la gp, __server_global_pointer
+                mv a0, sp
+                call __server_entry
+                park:
+                    j park
+                "
             );
         }
 
+        #[unsafe(no_mangle)]
         unsafe extern "C" fn __server_entry(stack: *const usize) -> ! {
-            let main: fn($crate::Args) -> ! = $main;
-            let args = unsafe { $crate::Args::from_stack(stack) };
+            let main: fn($crate::runtime::Args) -> ! = $main;
+            let args = unsafe { $crate::runtime::Args::from_stack(stack) };
             unsafe extern "C" {
                 static __server_heap_start: u8;
                 static __server_heap_end: u8;

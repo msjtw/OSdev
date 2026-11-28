@@ -1,18 +1,15 @@
-//! Terminal IPC uses [fd, buffer pointer, buffer length, ioctl number, 0, 0].
-//! Shared ABI, serialization and syscall wrappers only; terminal policy belongs to tty_driver.
-use crate::{Error, Result, abi::CUSTOM_BIT};
+use crate::{
+    abi::CUSTOM_OPERATION_BIT,
+    error::{Error, Result},
+};
 #[cfg(all(
     feature = "userspace",
     any(target_arch = "riscv32", target_arch = "riscv64")
 ))]
-mod mechanisms;
-#[cfg(all(
-    feature = "userspace",
-    any(target_arch = "riscv32", target_arch = "riscv64")
-))]
-pub use mechanisms::*;
+pub mod mechanisms;
 
-pub const IOCTL: usize = CUSTOM_BIT | 0x200;
+pub const IOCTL: usize = CUSTOM_OPERATION_BIT | 0x200;
+
 pub const TCGETS: usize = 0x5401;
 pub const TCSETS: usize = 0x5402;
 pub const TIOCGPGRP: usize = 0x540f;
@@ -41,7 +38,7 @@ pub struct Termios {
 impl Termios {
     pub const SIZE: usize = 36;
 
-    /// Encode the native Linux termios layout without exposing padding.
+    // Encode the native Linux termios layout without exposing padding.
     pub fn to_bytes(self) -> [u8; Self::SIZE] {
         let mut bytes = [0; Self::SIZE];
         for (index, value) in [self.c_iflag, self.c_oflag, self.c_cflag, self.c_lflag]
@@ -55,7 +52,7 @@ impl Termios {
         bytes
     }
 
-    /// Decode a complete native termios payload while preserving unsupported fields.
+    // Decode a complete native termios payload while preserving unsupported fields.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
         if bytes.len() != Self::SIZE {
             return Err(Error::EINVAL);

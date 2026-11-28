@@ -1,6 +1,5 @@
-use crate::{Error, Result, abi, error::decode};
+use crate::{abi::{self, Message}, error::{Error, Result, decode}};
 
-pub use abi::{KERNEL_SENDER_ID, Message};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Request {
@@ -33,6 +32,4 @@ impl TryFrom<abi::IpcEvent> for Event {
 }
 
 #[cfg(any(target_arch = "riscv32", target_arch = "riscv64"))]
-mod transport;
-#[cfg(any(target_arch = "riscv32", target_arch = "riscv64"))]
-pub use transport::*;
+pub mod transport;

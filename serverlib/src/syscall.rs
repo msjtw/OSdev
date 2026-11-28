@@ -1,6 +1,6 @@
 use core::arch::asm;
 
-use crate::{Result, abi, error::decode};
+use crate::abi;
 
 pub unsafe fn syscall(number: usize, args: [usize; 6]) -> usize {
     let result;
@@ -20,35 +20,7 @@ pub unsafe fn syscall(number: usize, args: [usize; 6]) -> usize {
     result
 }
 
-pub fn read(fd: usize, destination: &mut [u8]) -> Result<usize> {
-    decode(unsafe {
-        syscall(
-            abi::SYS_READ,
-            [
-                fd,
-                destination.as_mut_ptr() as usize,
-                destination.len(),
-                0,
-                0,
-                0,
-            ],
-        )
-    })
-}
-
-pub fn write(fd: usize, source: &[u8]) -> Result<usize> {
-    decode(unsafe {
-        syscall(
-            abi::SYS_WRITE,
-            [fd, source.as_ptr() as usize, source.len(), 0, 0, 0],
-        )
-    })
-}
-
-pub fn getpid() -> Result<usize> {
-    decode(unsafe { syscall(abi::SYS_GETPID, [0; 6]) })
-}
-
+// so server can exit on failure
 pub fn exit(status: i32) -> ! {
     unsafe { syscall(abi::SYS_EXIT, [status as usize, 0, 0, 0, 0, 0]) };
     loop {

@@ -1,6 +1,7 @@
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Error(usize);
 
+// Result error is always this Error struct
 pub type Result<T> = core::result::Result<T, Error>;
 
 impl Error {
@@ -19,7 +20,8 @@ impl Error {
     pub const EOVERFLOW: Self = Self(75);
 
     pub const fn from_code(code: usize) -> Option<Self> {
-        if code > 0 && code <= 4095 {
+        // normal errno range is [1; 4095]
+        if code >= 1 && code <= 4095 {
             Some(Self(code))
         } else {
             None
@@ -35,7 +37,7 @@ impl Error {
     }
 }
 
-/// Decode the Linux negative-errno range, preserving other result words.
+// decode ABI return into Result
 pub const fn decode(raw: usize) -> Result<usize> {
     if raw >= 0usize.wrapping_sub(4095) {
         Err(Error(0usize.wrapping_sub(raw)))
@@ -44,6 +46,7 @@ pub const fn decode(raw: usize) -> Result<usize> {
     }
 }
 
+// ecnode Result as ABI return value
 pub const fn encode(result: Result<usize>) -> usize {
     match result {
         Ok(value) => value,

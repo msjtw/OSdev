@@ -1,29 +1,15 @@
 use crate::{
-    Result, abi,
-    error::{decode, encode},
+    abi,
+    error::{Result, decode, encode},
     syscall::syscall,
 };
 
 use super::{Event, Message, Request};
 
-/// Revoke an owned submission and discard any unconsumed completion.
-/// Success guarantees no further payload access/copy for this ID; bytes already
-/// copied or transmitted are not rolled back. Errors are not confirmation.
 pub fn cancel(id: usize) -> Result<()> {
     decode(unsafe { syscall(abi::SYS_IPC_CANCEL, [id, 0, 0, 0, 0, 0]) }).map(|_| ())
 }
 
-/// Submit without waiting for a reply.
-///
-/// # Safety
-/// Any buffer referenced by the message must remain mapped and valid until this
-/// request's completion is consumed or cancellation is confirmed. Reply buffers
-/// must be writable and exclusively available for the kernel's copy; source
-/// buffers must not be modified while the receiver may read them. An interrupted
-/// event receive does not cancel submissions or end these obligations.
-/// Concurrent submissions must not overlap writable reply storage or otherwise
-/// violate these source/destination obligations.
-/// The message structure itself is copied before this function returns.
 pub unsafe fn submit(destination: usize, message: &Message) -> Result<usize> {
     decode(unsafe {
         syscall(
@@ -33,10 +19,6 @@ pub unsafe fn submit(destination: usize, message: &Message) -> Result<usize> {
     })
 }
 
-/// Receive a request or completion without allocating.
-///
-/// EINTR is an error receiving an event, not a completion of another operation.
-/// No requests are automatically retried or cancelled.
 pub fn receive_event() -> Result<Event> {
     let mut event = abi::IpcEvent::default();
     decode(unsafe {

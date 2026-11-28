@@ -1,7 +1,10 @@
 use buddy_system_allocator::LockedHeap;
 use core::alloc::{GlobalAlloc, Layout};
 
-use crate::{Error, Result, runtime::HEAP_ALIGNMENT};
+use crate::{
+    error::{Error, Result},
+    runtime::HEAP_ALIGNMENT,
+};
 
 pub struct FixedHeap {
     heap: LockedHeap<{ usize::BITS as usize }>,

@@ -7,18 +7,18 @@
     feature(alloc_error_handler)
 )]
 
-pub mod abi;
+// servers
 pub mod blk;
-pub mod uart;
 pub mod tty;
-#[cfg(feature = "userspace")]
-pub mod allocator;
+pub mod uart;
+
+// helpers
+pub mod abi;
 pub mod error;
 pub mod runtime;
 
-pub use error::{Error, Result};
-pub use runtime::Args;
-
+#[cfg(feature = "userspace")]
+pub mod allocator;
 #[cfg(feature = "userspace")]
 pub mod ipc;
 
