@@ -27,23 +27,12 @@ static void check(int condition) {
     if (!condition) leave(1);
 }
 
-__attribute__((noreturn)) void _start(void) {
+#include "probe_args.h"
+void probe_main(word *stack) {
     word self = sc(172, 0, 0, 0, 0, 0);
 #ifdef UART_BOOTSTRAP
-    /* Classify boot servers with ordinary zero-length IPC, not fixed PIDs. */
-    word child = 0;
-    for (word pid = 2; pid < self; ++pid) {
-        if (sc(129, pid, 0, 0, 0, 0) == (word)-1) {
-            struct Message probe = {0, 64, {0}};
-            word result = sc(0x80000001UL, pid, (word)&probe, 0, 0, 0);
-            if (result == (word)-1) {
-                check(child == 0);
-                child = pid;
-            } else {
-                check(result == 0);
-            }
-        }
-    }
+    word child = probe_pid(stack, 1);
+    check(stack[0] == 2 && child != self);
     check(child != 0);
 #else
 #ifdef UART_PEER

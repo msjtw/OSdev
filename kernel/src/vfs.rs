@@ -1,4 +1,5 @@
 mod file;
+mod gate;
 mod openfd;
 mod dev;
 mod proc;
@@ -243,15 +244,18 @@ pub fn request(request: VfsRequest) -> Result<VfsResponse, Errno> {
             offset,
             length,
         } => {
-            let opens = open_files().lock();
-            let Some(Ext4Open::File { fs, inode }) =
-                opens.entries.get(handle.0).and_then(Option::as_ref)
-            else {
-                return Err(Errno::EBADF);
+            let (fs, inode) = {
+                let opens = open_files().lock();
+                let Some(Ext4Open::File { fs, inode }) =
+                    opens.entries.get(handle.0).and_then(Option::as_ref)
+                else {
+                    return Err(Errno::EBADF);
+                };
+                (Arc::clone(fs), *inode)
             };
             let mut data = vec![0; length];
             let count = fs
-                .read_at(*inode, offset, &mut data)
+                .read_at(inode, offset, &mut data)
                 .map_err(|_| Errno::EIO)?;
             data.truncate(count);
             Ok(VfsResponse::Data(data))
@@ -274,13 +278,16 @@ pub fn request(request: VfsRequest) -> Result<VfsResponse, Errno> {
             Ok(VfsResponse::DirectoryEntry(entries.get(position).cloned()))
         }
         VfsRequest::Size { handle } => {
-            let opens = open_files().lock();
-            let Some(Ext4Open::File { fs, inode }) =
-                opens.entries.get(handle.0).and_then(Option::as_ref)
-            else {
-                return Err(Errno::EBADF);
+            let (fs, inode) = {
+                let opens = open_files().lock();
+                let Some(Ext4Open::File { fs, inode }) =
+                    opens.entries.get(handle.0).and_then(Option::as_ref)
+                else {
+                    return Err(Errno::EBADF);
+                };
+                (Arc::clone(fs), *inode)
             };
-            let size = usize::try_from(fs.get_inode_ref(*inode).inode.size())
+            let size = usize::try_from(fs.get_inode_ref(inode).inode.size())
                 .map_err(|_| Errno::EOVERFLOW)?;
             Ok(VfsResponse::Size(size))
         }
@@ -328,17 +335,17 @@ fn node(fs: &Ext4, inode: u32) -> VfsNode {
     }
 }
 
-pub fn open_file(proc: &Process, path: &str, access: AccessMode) -> Result<Arc<dyn FileOps>, Errno> {
+pub fn open_file(proc: &mut Process, path: &str, access: AccessMode) -> Result<Arc<dyn FileOps>, Errno> {
     if let Some(target) = dev::open(proc, path, access) {
         return target;
     }
     if let Some(target) = proc::open(path, access) {
         return target;
     }
-    match request(VfsRequest::Open {
+    match crate::fs::with_process(proc, || request(VfsRequest::Open {
         path: String::from(path),
         access,
-    })? {
+    }))? {
         VfsResponse::Opened { handle, kind } => Ok(Arc::new(openfd::OpenFD::new(handle, kind))),
         _ => Err(Errno::EIO),
     }

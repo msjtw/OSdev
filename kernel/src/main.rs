@@ -89,7 +89,6 @@ pub extern "C" fn main() -> ! {
         log::info!("Hello world");
 
         kernel.init().expect("Kernel init fail");
-        fs::mount_root().expect("ext4 root mount failed");
 
         kernel.initproc(32).unwrap();
         kernel
@@ -101,13 +100,13 @@ pub extern "C" fn main() -> ! {
 
         // Start init
         let init = kernel.allocproc().unwrap();
+        assert_eq!(init.pid, Some(process::INIT_PID));
         unsafe { init.lock.unlock_manual() };
         init.fds = process::initial_tty_fds();
         init.sid = init.pid;
         init.pgid = init.pid;
         process::tty::TTY::set_controlling_session(init.sid.unwrap());
-        init.kexec(String::from("/bin/busybox"), vec!["busybox", "sh", "-i"])
-            .expect("failed to exec busybox");
+        init.context.ra = init_start as *const () as usize;
         init.state = process::ProcState::Runnable;
         let terminal_sid = init.sid.unwrap();
         let foreground_pgid = init.pgid.unwrap();
@@ -168,9 +167,32 @@ pub extern "C" fn main() -> ! {
 
         kernel.uart_poll.configure(uart_pid);
         kernel.tty_pid = Some(tty_pid);
+        process::blk_boot::provision(&mut kernel).expect("failed to provision BLK");
     }
     log::info!("into the schedulervere");
     process::scheduler();
+}
+
+/// First scheduled entry for PID 1; never runs on the boot stack.
+fn init_start() -> ! {
+    let proc = unsafe { &mut *CPU.current };
+    assert_eq!(proc.pid, Some(process::INIT_PID));
+    unsafe {
+        proc.lock.unlock_manual();
+        write_csr!(stvec, process::trap::kernelvec as *const () as usize);
+    }
+    assert_eq!(unsafe { CPU.interrupt_off_stack }, 0);
+    let sp: usize;
+    unsafe { core::arch::asm!("mv {}, sp", out(reg) sp) };
+    assert!(sp >= proc.kstack && sp < proc.kstack + process::KERNEL_STACK_PAGES * PAGESIZE);
+    unsafe { process::trap::interrupt_on() };
+    log::info!("init: scheduled PID 1 startup");
+    let blk_pid = KERNEL.get().unwrap().lock().blk_poll.destination()
+        .expect("BLK not configured");
+    fs::mount_root(proc, blk_pid).expect("ext4 root mount failed");
+    proc.kexec(String::from("/bin/busybox"), vec!["busybox", "sh", "-i"])
+        .expect("failed to exec busybox");
+    process::return_to_user(proc)
 }
 
 #[panic_handler]

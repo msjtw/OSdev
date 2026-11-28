@@ -19,6 +19,7 @@ pub struct Request {
     pub result: Option<usize>,
     // for requests from kernel - additional data
     pub kernel_data: Option<Vec<u8>>,
+    pub reply_length: usize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -170,6 +171,7 @@ impl Inbox {
             state: RequestState::Queued,
             result: None,
             kernel_data: data.take(),
+            reply_length: 0,
         });
         Ok(())
     }

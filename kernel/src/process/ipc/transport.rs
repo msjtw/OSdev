@@ -70,12 +70,21 @@ pub fn kernel_call(
     message: Message,
     data: Option<Vec<u8>>,
 ) -> Result<usize, Errno> {
+    kernel_call_owned(proc, destination, message, data).map(|reply| reply.0)
+}
+
+pub fn kernel_call_owned(
+    proc: &mut Process,
+    destination: usize,
+    message: Message,
+    data: Option<Vec<u8>>,
+) -> Result<(usize, Option<Vec<u8>>, usize), Errno> {
     {
         let mut kernel = KERNEL.get().unwrap().lock();
         if proc.ipc.pending_call.is_some() {
             return Err(Errno::EAGAIN);
         }
-        if signals::has_interrupting_pending(proc) {
+        if proc.fs_caller == 0 && signals::has_interrupting_pending(proc) {
             return Err(Errno::EINTR);
         }
         let id = match kernel_send(&mut kernel, destination, message, data)? {
@@ -90,11 +99,11 @@ pub fn kernel_call(
             .ipc
             .pending_call
             .expect("kernel IPC call missing request");
-        if let Some((result, _data)) = kernel_read_reply(&mut kernel, destination, current.id) {
+        if let Some(reply) = kernel_read_reply_owned(&mut kernel, destination, current.id) {
             proc.ipc.finish_call(destination, current.id);
-            return Ok(result);
+            return Ok(reply);
         }
-        if signals::has_interrupting_pending(proc) {
+        if proc.fs_caller == 0 && signals::has_interrupting_pending(proc) {
             cancel_call(&mut kernel, proc);
             return Err(Errno::EINTR);
         }
@@ -112,6 +121,14 @@ pub fn kernel_read_reply(
     destination: usize,
     id: usize,
 ) -> Option<(usize, Option<Vec<u8>>)> {
+    kernel_read_reply_owned(kernel, destination, id).map(|(result, data, _)| (result, data))
+}
+
+fn kernel_read_reply_owned(
+    kernel: &mut Kernel,
+    destination: usize,
+    id: usize,
+) -> Option<(usize, Option<Vec<u8>>, usize)> {
     let server = find_process(&mut kernel.process_table, destination)?;
     let request = server.ipc.inbox.get(id)?;
     if request.message.sender != KERNEL_SENDER_ID || request.state != RequestState::Completed {
@@ -119,7 +136,7 @@ pub fn kernel_read_reply(
     }
     let result = request.result?;
     let request = server.ipc.inbox.remove(id)?;
-    Some((result, request.kernel_data))
+    Some((result, request.kernel_data, request.reply_length))
 }
 
 // Cancel the current blocking call and revoke its destination request.
@@ -433,6 +450,7 @@ pub fn serv_reply(
     if message.sender == KERNEL_SENDER_ID {
         let request = proc.ipc.inbox.get_mut(id).unwrap();
         request.result = Some(result);
+        request.reply_length = length;
         request.state = RequestState::Completed;
         let destination = proc.pid.ok_or(Errno::ESRCH)?;
         for caller in &mut kernel.process_table {

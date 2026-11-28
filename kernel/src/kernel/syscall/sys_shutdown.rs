@@ -1,7 +1,6 @@
 use core::ptr::write_volatile;
 
 use crate::{
-    drivers::block,
     errno::Errno,
     process::{Process, signals},
 };
@@ -17,9 +16,9 @@ const QEMU_REBOOT: u32 = 0x7777;
 const SIGUSR2: usize = 12;
 
 pub fn sys_sync(proc: &mut Process) {
-    proc.trapframe.a0 = match block::flush_all() {
+    proc.trapframe.a0 = match crate::fs::flush(proc) {
         Ok(()) => 0,
-        Err(()) => Errno::EIO.into(),
+        Err(error) => error.into(),
     };
 }
 
@@ -56,7 +55,7 @@ pub fn sys_reboot(proc: &mut Process) {
 }
 
 fn shutdown(proc: &mut Process, command: u32) {
-    if block::flush_all().is_err() {
+    if crate::fs::flush(proc).is_err() {
         proc.trapframe.a0 = Errno::EIO.into();
         return;
     }

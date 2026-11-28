@@ -47,6 +47,8 @@ class QemuSession:
         boot_timeout: float = 20.0,
         command_timeout: float = 5.0,
         boot_marker: str = "into the schedulervere",
+        gdb_socket: Path | None = None,
+        start_paused: bool = False,
     ) -> None:
         self.kernel = kernel
         self.image = image
@@ -54,6 +56,8 @@ class QemuSession:
         self.boot_timeout = boot_timeout
         self.command_timeout = command_timeout
         self.boot_marker = boot_marker
+        self.gdb_socket = gdb_socket
+        self.start_paused = start_paused
         self.process: subprocess.Popen[bytes] | None = None
         self._output: queue.Queue[bytes | None] = queue.Queue()
         self._reader: threading.Thread | None = None
@@ -92,6 +96,10 @@ class QemuSession:
             "-device",
             "virtio-blk-device,drive=rootfs",
         ]
+        if self.gdb_socket is not None:
+            command += ["-gdb", f"unix:{self.gdb_socket},server=on,wait=off"]
+        if self.start_paused:
+            command += ["-S"]
         self.process = subprocess.Popen(
             command,
             stdin=subprocess.PIPE,

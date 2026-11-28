@@ -2,7 +2,7 @@ use core::mem::{align_of, size_of};
 use crate::{virtio::SplitQueue, virtio_blk::ReqHeader};
 
 pub const PAGE_SIZE: usize = 4096;
-pub const DEFAULT_BOUNCE_CAPACITY: usize = 4096;
+pub const DEFAULT_BOUNCE_CAPACITY: usize = serverlib::blk::DMA_BOUNCE_BYTES;
 
 fn align(value: usize, alignment: usize) -> Option<usize> {
     value.checked_add(alignment - 1).map(|n| n & !(alignment - 1))

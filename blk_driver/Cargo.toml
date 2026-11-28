@@ -5,3 +5,17 @@ edition = "2024"
 
 [dependencies]
 spin = "0.9"
+serverlib = { path = "../serverlib" }
+
+[features]
+server = []
+
+[[bin]]
+name = "blk_driver"
+path = "src/main.rs"
+required-features = ["server"]
+test = false
+bench = false
+
+[profile.release]
+panic = "abort"

@@ -1,0 +1,140 @@
+use crate::cache::{Cache, Device};
+use alloc::{collections::VecDeque, vec::Vec};
+use serverlib::{Error, Result, abi::KERNEL_SENDER_ID, blk, ipc::Request};
+
+pub struct Service<D: Device> {
+    cache: Cache<D>,
+    replies: VecDeque<Option<usize>>,
+    due: bool,
+    periodic: bool,
+}
+
+impl<D: Device> Service<D> {
+    pub fn new(device: D) -> Result<Self> {
+        Ok(Self {
+            cache: Cache::new(device, 16).map_err(|_| Error::ENOMEM)?,
+            replies: VecDeque::new(),
+            due: false,
+            periodic: false,
+        })
+    }
+    pub fn accept(
+        &mut self,
+        request: Request,
+        mut copy: impl FnMut(usize, usize, &mut [u8]) -> Result<usize>,
+        mut reply: impl FnMut(usize, Result<usize>, Option<&[u8]>) -> Result<()>,
+    ) -> Result<()> {
+        let m = request.message;
+        if m.sender != KERNEL_SENDER_ID {
+            return Err(Error::EPERM);
+        }
+        blk::validate(&m)?;
+        match m.operation {
+            blk::INFO => finish(
+                &mut reply,
+                request.id,
+                Ok(0),
+                Some(
+                    &blk::Geometry {
+                        block_size: self.cache.block_size() as u32,
+                        block_count: self.cache.block_count(),
+                    }
+                    .to_bytes(),
+                ),
+            ),
+            blk::POLL => {
+                self.due |= m.args[0] != 0;
+                self.progress(&mut reply)?;
+                finish(&mut reply, request.id, Ok(0), None)
+            }
+            op => {
+                self.replies.try_reserve(1).map_err(|_| Error::ENOMEM)?;
+                if op == blk::FLUSH {
+                    self.cache.flush(0).map_err(|_| Error::ENOMEM)?;
+                } else {
+                    let index = blk::block_index(m.args[0], m.args[3])?;
+                    if m.args[2] != self.cache.block_size() || index >= self.cache.block_count() {
+                        return Err(Error::EINVAL);
+                    }
+                    index
+                        .checked_mul(self.cache.block_size() as u64)
+                        .ok_or(Error::EOVERFLOW)?;
+                    if op == blk::READ_BLOCK {
+                        self.cache
+                            .read(self.cache.block_size() as u64, index)
+                            .map_err(|_| Error::ENOMEM)?;
+                    } else {
+                        let mut bytes = Vec::new();
+                        bytes
+                            .try_reserve_exact(m.args[2])
+                            .map_err(|_| Error::ENOMEM)?;
+                        bytes.resize(m.args[2], 0);
+                        if copy(request.id, 0, &mut bytes)? != bytes.len() {
+                            return Err(Error::EIO);
+                        }
+                        self.cache
+                            .write(self.cache.block_size() as u64, index, &bytes)
+                            .map_err(|_| Error::ENOMEM)?;
+                    }
+                }
+                // Result lengths are carried separately from the cache's opaque tag.
+                self.replies.push_back(Some(request.id));
+                Ok(())
+            }
+        }
+    }
+    pub fn progress(
+        &mut self,
+        mut reply: impl FnMut(usize, Result<usize>, Option<&[u8]>) -> Result<()>,
+    ) -> Result<()> {
+        if self.due && !self.periodic {
+            if !self.cache.has_dirty() {
+                if self.replies.is_empty() {
+                    self.due = false;
+                }
+            } else if self.replies.try_reserve(1).is_ok() && self.cache.flush(0).is_ok() {
+                self.replies.push_back(None);
+                self.periodic = true;
+                self.due = false;
+            }
+        }
+        while let Some(completion) = self.cache.progress() {
+            match self.replies.pop_front().expect("cache reply bookkeeping") {
+                Some(id) => finish(
+                    &mut reply,
+                    id,
+                    completion
+                        .result
+                        .map(|_| completion.id as usize)
+                        .map_err(|_| Error::EIO),
+                    if completion.data.is_empty() {
+                        None
+                    } else {
+                        Some(&completion.data)
+                    },
+                )?,
+                None => {
+                    self.periodic = false;
+                    self.due |= completion.result.is_err();
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+pub fn finish(
+    reply: &mut impl FnMut(usize, Result<usize>, Option<&[u8]>) -> Result<()>,
+    id: usize,
+    result: Result<usize>,
+    data: Option<&[u8]>,
+) -> Result<()> {
+    match reply(id, result, data) {
+        Ok(()) | Err(Error::ESRCH) => Ok(()),
+        Err(error) if data.is_some() => match reply(id, Err(error), None) {
+            Ok(()) | Err(Error::ESRCH) => Ok(()),
+            Err(error) => Err(error),
+        },
+        Err(error) => Err(error),
+    }
+}

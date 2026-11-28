@@ -20,12 +20,14 @@ def test_serverlib_syscalls(tmp_path, kernel_binary, rootfs_image, request, serv
         f"-C link-arg=-T{script} -C link-arg=--defsym=SERVER_HEAP_SIZE=4096 "
         "-C link-arg=--no-relax"
     )
-    target_dir = server_target_dir(target, "debug", env["RUSTFLAGS"])
+    profile = request.config.getoption("--kernel-profile")
+    target_dir = server_target_dir(target, profile, env["RUSTFLAGS"])
     subprocess.run([
         "cargo", "+nightly", "build", "--target", target,
         "-Z", "build-std=core,alloc", "--target-dir", str(target_dir),
+        *(["--release"] if profile == "release" else []),
     ], cwd=program, env=env, check=True)
-    binary = target_dir / target / "debug/server-runtime-test"
+    binary = target_dir / target / profile / "server-runtime-test"
     image = tmp_path / "rootfs.ext4"
     shutil.copy2(rootfs_image, image)
     installed = subprocess.run([

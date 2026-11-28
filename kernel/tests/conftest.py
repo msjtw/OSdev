@@ -16,6 +16,19 @@ ROOT = Path(__file__).resolve().parents[1]
 BASE_IMAGE = ROOT / "build/rootfs.ext4"
 
 
+@pytest.fixture(scope="session")
+def role_kernel(tmp_path_factory):
+    from blk_debug import build_symbols
+    return build_symbols(ROOT, tmp_path_factory.mktemp("boot-role-symbols"))
+
+
+@pytest.fixture
+def role_socket():
+    import tempfile
+    with tempfile.TemporaryDirectory(prefix="boot-roles-", dir="/tmp/opencode") as directory:
+        yield Path(directory) / "gdb"
+
+
 def pytest_addoption(parser: pytest.Parser) -> None:
     parser.addoption("--rootfs-image", type=Path, default=None,
                      help="base rootfs image to copy for each guest")

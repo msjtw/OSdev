@@ -174,7 +174,7 @@ impl FileOps for ProcOpen {
         Err(Errno::ENOTTY)
     }
 
-    fn seek(&self, offset: isize, whence: usize) -> Result<usize, Errno> {
+    fn seek(&self, _proc: &mut Process, offset: isize, whence: usize) -> Result<usize, Errno> {
         let mut position = self.position.lock();
         let base = match whence {
             0 => 0,

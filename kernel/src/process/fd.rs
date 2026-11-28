@@ -11,7 +11,7 @@ pub trait FileOps: Send + Sync {
     fn write(&self, proc: &mut Process, addr: usize, len: usize) -> Result<usize, Errno>;
     fn ioctl(&self, proc: &mut Process, op: usize, arg: usize) -> Result<usize, Errno>;
 
-    fn seek(&self, _offset: isize, _whence: usize) -> Result<usize, Errno> {
+    fn seek(&self, _proc: &mut Process, _offset: isize, _whence: usize) -> Result<usize, Errno> {
         Err(Errno::ESPIPE)
     }
 

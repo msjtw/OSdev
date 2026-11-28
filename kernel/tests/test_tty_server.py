@@ -10,12 +10,14 @@ import pytest
 from conftest import ROOT
 from qemu_harness import QemuSession
 from test_server_layout import elf_layout
+from boot_roles import read_roles
 
 
 @pytest.mark.qemu
 @pytest.mark.parametrize("heap_size", [4096, 16384, None],
                          ids=["small-heap", "larger-heap", "embedded"])
-def test_tty_server(tmp_path, kernel_binary, rootfs_image, request, heap_size):
+def test_tty_server(tmp_path, role_kernel, role_socket, rootfs_image, request, heap_size):
+    kernel_binary = role_kernel
     if heap_size is not None:
         driver = ROOT.parent / "tty_driver"
         env = dict(os.environ, TTY_HEAP_SIZE=str(heap_size))
@@ -64,6 +66,7 @@ def test_tty_server(tmp_path, kernel_binary, rootfs_image, request, heap_size):
         boot_timeout=request.config.getoption("--qemu-boot-timeout"),
         command_timeout=request.config.getoption("--qemu-command-timeout"),
         boot_marker=os.environ.get("QEMU_BOOT_MARKER", "into the schedulervere"),
+        gdb_socket=role_socket,
     )
     try:
         session.start()
@@ -77,7 +80,8 @@ def test_tty_server(tmp_path, kernel_binary, rootfs_image, request, heap_size):
                      "2 bad 1", "2 1 4294967296", "2 1 1 extra"]):
             result = session.run(f"/tty-driver {args}")
             assert result.status == 2, result.output
-        result = session.run("/tty-probe", timeout=20)
+        uart, tty = read_roles(kernel_binary, role_socket)
+        result = session.run(f"/tty-probe {uart} {tty}", timeout=20)
         assert result.status == 0, result.output
         assert "TTY_SERVER_OK" in result.output
         if heap_size is None:

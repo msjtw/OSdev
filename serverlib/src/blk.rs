@@ -1,4 +1,4 @@
-//! Raw block IPC contract; no device, cache, filesystem or DMA policy.
+//! Raw block IPC and fixed boot resource contract; no hardware implementation.
 use crate::{Error, Result, abi::{CUSTOM_BIT, Message}};
 
 pub const INFO: usize = CUSTOM_BIT | 0x400;
@@ -7,6 +7,12 @@ pub const WRITE_BLOCK: usize = CUSTOM_BIT | 0x402;
 pub const FLUSH: usize = CUSTOM_BIT | 0x403;
 /// Kernel-only progress notification; args[0] is a coalesced flush-due boolean.
 pub const POLL: usize = CUSTOM_BIT | 0x404;
+
+/// Page-aligned, physically contiguous boot reservation. Queue layout and
+/// address translation are private to BLK. The reservation is never reclaimed
+/// during this boot, including after server exit or failed exec.
+pub const DMA_WORKSPACE_BYTES: usize = 8192;
+pub const DMA_BOUNCE_BYTES: usize = 4096;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Geometry {

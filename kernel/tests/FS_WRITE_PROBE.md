@@ -1,5 +1,11 @@
 # M-004 synchronous ext4 write probe
 
+> Historical investigation, not current behavior. After BLK extraction the
+> production ext4 adapter is unconditionally read-only; `fs-write-probe` does
+> not activate these old mutation paths. The pytest case remains explicitly
+> skipped. Current raw-device write acceptance uses a separate disposable
+> non-root disk; see [BLK_ACCEPTANCE.md](BLK_ACCEPTANCE.md).
+
 Run from the kernel directory:
 
 ```sh

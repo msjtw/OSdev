@@ -9,6 +9,7 @@ import pytest
 
 from conftest import ROOT
 from qemu_harness import QemuSession
+from boot_roles import read_roles
 
 
 def test_uart_poll_bookkeeping(tmp_path):
@@ -25,7 +26,10 @@ def test_uart_poll_bookkeeping(tmp_path):
     ("0x10000000", False), ("268435456", False), ("0x20000000", False),
     (None, False), ("0x10000000", True), ("0x20000000", True),
 ], ids=["hex", "decimal", "alternate", "embedded-boot", "peer", "peer-alternate"])
-def test_uart_server_build_install_and_receive_loop(address, peer, tmp_path, kernel_binary, request):
+def test_uart_server_build_install_and_receive_loop(address, peer, tmp_path, kernel_binary, request,
+                                                   role_kernel, role_socket):
+    if address is None:
+        kernel_binary = role_kernel
     for tool in ("clang", "debugfs", "mkfs.ext4", "make"):
         if shutil.which(tool) is None:
             pytest.fail(f"UART server tests require host tool: {tool}")
@@ -75,6 +79,7 @@ def test_uart_server_build_install_and_receive_loop(address, peer, tmp_path, ker
         boot_timeout=request.config.getoption("--qemu-boot-timeout"),
         command_timeout=request.config.getoption("--qemu-command-timeout"),
         boot_marker=os.environ.get("QEMU_BOOT_MARKER", "into the schedulervere"),
+        gdb_socket=role_socket if address is None else None,
     )
     try:
         session.start()
@@ -88,7 +93,8 @@ def test_uart_server_build_install_and_receive_loop(address, peer, tmp_path, ker
             "/sbin/uart 0x10000000 0x100000000", "/sbin/uart 0x10000000 2 extra",
         )):
             assert session.run(command).status == 2
-        result = session.run("/uart-probe", timeout=30)
+        arguments = f" {read_roles(kernel_binary, role_socket)[0]}" if address is None else ""
+        result = session.run("/uart-probe" + arguments, timeout=30)
         assert result.status == 0, result.output
         assert ("UART_BOOTSTRAP_OK" if address is None else "UART_SERVER_OK") in result.output
         assert session.run("echo console-still-works").status == 0

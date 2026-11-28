@@ -8,7 +8,9 @@ pub mod trap;
 pub(crate) mod tty;
 pub(crate) mod terminal;
 pub(crate) mod blk_dma;
+pub(crate) mod blk_boot;
 pub(crate) mod uart_poll;
+pub(crate) mod blk_poll;
 
 use alloc::{string::String, vec::Vec};
 use core::{
@@ -171,6 +173,8 @@ pub fn initial_tty_fds() -> fd::FdTable {
     fds
 }
 
+pub const INIT_PID: usize = 1;
+
 #[derive(Debug)]
 pub struct Process {
     pub id: usize,           // process table index
@@ -196,6 +200,7 @@ pub struct Process {
     pub signal_actions: [signals::SigAction; signals::SIGNAL_COUNT],
 
     pub ipc: ipc::IpcState,
+    pub(crate) fs_caller: usize,
 
     // Linux leaves slots after close, so a table entry becomes None while its
     // index remains a valid descriptor number for later reuse.
@@ -223,6 +228,7 @@ impl Process {
             blocked_signals: 0,
             signal_actions: [signals::SigAction::default(); signals::SIGNAL_COUNT],
             ipc: ipc::IpcState::default(),
+            fs_caller: 0,
             trapframe: Box::new_in(Trapframe::default(), &FRAME_ALLOCATOR),
             lock: IntMutex::new(()),
             quants: 0,
@@ -232,6 +238,7 @@ impl Process {
     }
 
     pub fn free(&mut self) -> Result<(), ()> {
+        assert_eq!(self.fs_caller, 0, "process freed inside filesystem scope");
         assert!(self.ipc.outbox.is_empty(), "process freed before IPC cleanup");
         self.ipc = ipc::IpcState::default();
         self.pid = None;
@@ -345,7 +352,7 @@ impl Process {
     pub fn kexec(&mut self, path: String, argv: Vec<&str>) -> Result<(), Errno> {
         Self::check_exec_args(&argv)?;
         let path = crate::vfs::resolve_path(self.cwd.as_deref().unwrap_or("/"), &path)?;
-        let img = crate::vfs::read_all(&path)?;
+        let img = crate::fs::with_process(self, || crate::vfs::read_all(&path))?;
         self.kexec_bytes(&img, argv)
     }
 
@@ -527,7 +534,7 @@ impl Process {
     }
 
     pub fn kexit(&mut self, xstatus: u32) -> ! {
-        if self.pid == Some(0) {
+        if self.pid == Some(INIT_PID) {
             panic!("init exit");
         }
 
@@ -712,6 +719,7 @@ pub fn scheduler() -> ! {
             interrupt_on();
         }
         uart_poll::service();
+        blk_poll::service();
         unsafe {
             interrupt_off();
         }
@@ -761,8 +769,11 @@ pub fn forkret() {
 
     unsafe { proc.lock.unlock_manual() };
 
-    // TODO: exec first proc (init) here (or not)
+    return_to_user(proc)
+}
 
+/// Shared final transition for forked processes and scheduled init startup.
+pub fn return_to_user(proc: &mut Process) -> ! {
     prepare_return(proc);
     let satp = proc.pagetable.get_satp().into();
     // NOTE: userret is in 2 places, in kernel text and also mapped into
@@ -770,8 +781,8 @@ pub fn forkret() {
     let userret_addr = userret as *const () as usize;
     let trampoline = unsafe { &_trampoline as *const usize as usize };
     let userret_off = userret_addr - trampoline;
-    let trampoline_userret: fn(usize) = unsafe { transmute(TRAMPOLINE + userret_off) };
-    trampoline_userret(satp);
+    let trampoline_userret: fn(usize) -> ! = unsafe { transmute(TRAMPOLINE + userret_off) };
+    trampoline_userret(satp)
 }
 
 // prepares for return to userspace

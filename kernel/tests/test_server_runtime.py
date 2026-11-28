@@ -13,8 +13,9 @@ from qemu_harness import QemuSession
 
 
 @pytest.mark.qemu
-@pytest.mark.parametrize("heap_size,profile", [(4096, "debug"), (16384, "release")])
-def test_server_runtime(tmp_path, kernel_binary, rootfs_image, request, heap_size, profile, server_target_dir):
+@pytest.mark.parametrize("heap_size", [4096, 16384], ids=["small-heap", "larger-heap"])
+def test_server_runtime(tmp_path, kernel_binary, rootfs_image, request, heap_size, server_target_dir):
+    profile = request.config.getoption("--kernel-profile")
     target = "riscv32ima-unknown-none-elf"
     env = dict(os.environ)
     script = ROOT.parent / "serverlib/linker/server.ld"

@@ -15,6 +15,7 @@ pub struct OpenFD {
     handle: VfsHandle,
     kind: NodeKind,
     position: IntMutex<usize>,
+    gate: super::gate::Gate,
 }
 
 impl OpenFD {
@@ -23,8 +24,10 @@ impl OpenFD {
             handle,
             kind,
             position: IntMutex::new(0),
+            gate: super::gate::Gate::new(),
         }
     }
+
 }
 
 impl Drop for OpenFD {
@@ -36,22 +39,23 @@ impl Drop for OpenFD {
 }
 
 impl FileOps for OpenFD {
-    fn seek(&self, offset: isize, whence: usize) -> Result<usize, Errno> {
+    fn seek(&self, proc: &mut Process, offset: isize, whence: usize) -> Result<usize, Errno> {
         if self.kind != NodeKind::File {
             return Err(Errno::ESPIPE);
         }
-        let mut position = self.position.lock();
+        let _serial = self.gate.enter(proc);
+        let position = *self.position.lock();
         let base = match whence {
             0 => 0,
-            1 => *position,
-            2 => match request(VfsRequest::Size { handle: self.handle })? {
+            1 => position,
+            2 => match crate::fs::with_process(proc, || request(VfsRequest::Size { handle: self.handle }))? {
                 VfsResponse::Size(size) => size,
                 _ => return Err(Errno::EIO),
             },
             _ => return Err(Errno::EINVAL),
         };
         let next = base.checked_add_signed(offset).ok_or(Errno::EINVAL)?;
-        *position = next;
+        *self.position.lock() = next;
         Ok(next)
     }
 
@@ -59,17 +63,18 @@ impl FileOps for OpenFD {
         if self.kind != NodeKind::File {
             return Err(Errno::EISDIR);
         }
-        let mut position = self.position.lock();
-        let VfsResponse::Data(data) = request(VfsRequest::Read {
+        let _serial = self.gate.enter(proc);
+        let position = *self.position.lock();
+        let VfsResponse::Data(data) = crate::fs::with_process(proc, || request(VfsRequest::Read {
             handle: self.handle,
-            offset: *position,
+            offset: position,
             length: len,
-        })?
+        }))?
         else {
             return Err(Errno::EIO);
         };
         copy_out_cont(&mut proc.pagetable, addr, &data).map_err(|()| Errno::EFAULT)?;
-        *position = position.checked_add(data.len()).ok_or(Errno::EOVERFLOW)?;
+        *self.position.lock() = position.checked_add(data.len()).ok_or(Errno::EOVERFLOW)?;
         Ok(data.len())
     }
 

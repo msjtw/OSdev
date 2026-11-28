@@ -56,6 +56,8 @@ impl Cpu {
 pub struct Kernel {
     pub tty_pid: Option<usize>,
     pub uart_poll: crate::process::uart_poll::state::PollState,
+    // Configured with BLK's actual boot-allocated PID.
+    pub blk_poll: crate::process::blk_poll::state::PollState,
     pub kvm: Option<virtmemory::Kvm>,
     pub process_table: Vec<Process>,
     pub ipc_req_id: Counter,
@@ -114,12 +116,12 @@ impl Kernel {
         let mut any_child = false;
         for proc in &mut self.process_table {
             if proc.parent == pid {
-                proc.parent = Some(0);
+                proc.parent = Some(crate::process::INIT_PID);
                 any_child = true;
             }
         }
         if any_child {
-            self.wakeup(Some(0), true);
+            self.wakeup(Some(crate::process::INIT_PID), true);
         }
     }
 

@@ -135,7 +135,7 @@ pub fn sys_lseek(proc: &mut Process) {
     let offset = proc.trapframe.a1 as i32 as isize;
     let whence = proc.trapframe.a2;
     proc.trapframe.a0 = match proc.fds.get(fd) {
-        Ok(descriptor) => match descriptor.target.seek(offset, whence) {
+        Ok(descriptor) => match descriptor.target.seek(proc, offset, whence) {
             Ok(position) => position,
             Err(error) => error.into(),
         },
@@ -285,7 +285,7 @@ pub fn sys_statx(proc: &mut Process) {
         }
     };
 
-    let metadata = match vfs::metadata(&path) {
+    let metadata = match crate::fs::with_process(proc, || vfs::metadata(&path)) {
         Ok(metadata) => metadata,
         Err(error) => {
             proc.trapframe.a0 = error.into();

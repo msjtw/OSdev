@@ -154,7 +154,7 @@ pub fn sys_chdir(proc: &mut Process) {
             return;
         }
     };
-    match vfs::request(VfsRequest::Lookup { path: path.clone() }) {
+    match crate::fs::with_process(proc, || vfs::request(VfsRequest::Lookup { path: path.clone() })) {
         Ok(VfsResponse::Node(node)) if node.kind == NodeKind::Directory => {
             proc.cwd = Some(path);
             proc.trapframe.a0 = 0;

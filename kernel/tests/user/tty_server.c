@@ -33,22 +33,11 @@ static word tty_ioctl(word child, word operation, void *buffer, word size) {
     return sc(0x80000001UL, child, (word)&message, 0, 0, 0);
 }
 
-__attribute__((noreturn)) void _start(void) {
-    /* Discover the actual embedded UART PID without assuming its numeric value. */
-    word self = sc(172, 0, 0, 0, 0, 0), uart = 0, embedded_tty = 0;
-    for (word pid = 2; pid < self; ++pid) {
-        if (sc(129, pid, 0, 0, 0, 0) == (word)-1) {
-            struct Message probe = {0, 64, {0}};
-            word result = sc(0x80000001UL, pid, (word)&probe, 0, 0, 0);
-            if (result == (word)-1) {
-                check(uart == 0);
-                uart = pid;
-            } else {
-                check(result == 0 && embedded_tty == 0);
-                embedded_tty = pid;
-            }
-        }
-    }
+#include "probe_args.h"
+void probe_main(word *stack) {
+    word self = sc(172, 0, 0, 0, 0, 0);
+    word uart = probe_pid(stack, 1), embedded_tty = probe_pid(stack, 2);
+    check(stack[0] == 3 && uart != embedded_tty && uart != self && embedded_tty != self);
     check(uart != 0);
     check(embedded_tty != 0);
     for (word operation = 0x80000100UL; operation <= 0x80000103UL; ++operation)

@@ -1,6 +1,7 @@
 //! Boot-only reservation. No Drop: device-visible RAM survives process teardown.
 use crate::{HEAP_ALLOCATOR, process::Process};
-use blk_driver::dma::{DEFAULT_BOUNCE_CAPACITY, Layout as WorkspaceLayout, PAGE_SIZE, Region};
+use serverlib::blk::DMA_WORKSPACE_BYTES;
+use crate::virtmemory::PAGESIZE;
 use core::alloc::{GlobalAlloc, Layout};
 use core::sync::atomic::{AtomicBool, Ordering};
 use spin::Once;
@@ -14,37 +15,33 @@ pub struct Reservation {
 }
 
 impl Reservation {
-    pub fn identity_region(&self) -> Result<Region, ()> {
-        if self.claimed.swap(true, Ordering::AcqRel) {
-            return Err(());
-        }
-        Ok(Region {
-            virtual_base: self.physical_base,
-            physical_base: self.physical_base,
-            size: self.size,
-        })
-    }
+    pub fn physical_base(&self) -> usize { self.physical_base }
+    pub fn size(&self) -> usize { self.size }
     /// Reserve the single boot workspace; intentionally never return it to the heap.
     pub fn reserve() -> Result<&'static Self, ()> {
         RESERVED.try_call_once(|| {
-            let workspace = WorkspaceLayout::new(DEFAULT_BOUNCE_CAPACITY).ok_or(())?;
-            let layout = Layout::from_size_align(workspace.size, PAGE_SIZE).map_err(|_| ())?;
+            let layout = Layout::from_size_align(DMA_WORKSPACE_BYTES, PAGESIZE).map_err(|_| ())?;
             let pointer = unsafe { HEAP_ALLOCATOR.alloc_zeroed(layout) };
             if pointer.is_null() {
                 return Err(());
             }
             Ok(Self {
                 physical_base: pointer as usize,
-                size: workspace.size,
+                size: DMA_WORKSPACE_BYTES,
                 claimed: AtomicBool::new(false),
             })
         })
     }
 
     /// Map only reserved external pages; they are never owned by the process.
-    pub fn map_into(&self, proc: &mut Process, virtual_base: usize) -> Result<Region, ()> {
-        let layout = WorkspaceLayout::new(DEFAULT_BOUNCE_CAPACITY).ok_or(())?;
-        let region = Region::new(virtual_base, self.physical_base, self.size, layout).ok_or(())?;
+    pub fn map_into(&self, proc: &mut Process, virtual_base: usize) -> Result<(), ()> {
+        if virtual_base == 0 || virtual_base % PAGESIZE != 0
+            || self.physical_base == 0 || self.physical_base % PAGESIZE != 0
+            || self.size != DMA_WORKSPACE_BYTES || self.size % PAGESIZE != 0 {
+            return Err(());
+        }
+        virtual_base.checked_add(self.size).ok_or(())?;
+        self.physical_base.checked_add(self.size).ok_or(())?;
         if self.claimed.swap(true, Ordering::AcqRel) {
             return Err(());
         }
@@ -56,6 +53,6 @@ impl Reservation {
             self.claimed.store(false, Ordering::Release);
             return Err(());
         }
-        Ok(region)
+        Ok(())
     }
 }
