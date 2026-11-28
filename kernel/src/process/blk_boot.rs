@@ -4,7 +4,7 @@ use crate::{kernel::Kernel, process::{ProcState, blk_dma::Reservation},
     virtmemory::{PAGESIZE, PTE_R, PTE_U, PTE_W}};
 
 const IMAGE: &[u8] = include_bytes!(
-    "../../../blk_driver/target/riscv32ima-unknown-none-elf/release/blk_driver");
+    "../../../driver_blk/target/riscv32ima-unknown-none-elf/release/blk_driver");
 const DMA_VIRTUAL: usize = 0x3000_0000;
 
 fn select_mmio() -> Result<usize, ()> {

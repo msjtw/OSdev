@@ -30,9 +30,9 @@ use crate::process::trap::trampoline::{userret, uservec};
 use crate::virtmemory::{PAGESIZE, PTE_R, PTE_U, PTE_W, RAMEND, UART};
 
 const UART_IMAGE: &[u8] =
-    include_bytes!("../../uart_driver/target/riscv32ima-unknown-none-elf/release/uart_driver");
+    include_bytes!("../../driver_uart/target/riscv32ima-unknown-none-elf/release/uart_driver");
 const TTY_IMAGE: &[u8] =
-    include_bytes!("../../tty_driver/target/riscv32ima-unknown-none-elf/release/tty_driver");
+    include_bytes!("../../driver_tty/target/riscv32ima-unknown-none-elf/release/tty_driver");
 
 #[global_allocator]
 static HEAP_ALLOCATOR: allocator::LockedHeap<32> = allocator::LockedHeap::<32>::new();

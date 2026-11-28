@@ -1,17 +1,17 @@
 fn main() {
     for path in [
-        "../uart_driver/src",
-        "../blk_driver/src",
-        "../blk_driver/Cargo.toml",
-        "../blk_driver/Cargo.lock",
-        "../blk_driver/build.sh",
-        "../uart_driver/Cargo.toml",
-        "../uart_driver/Cargo.lock",
-        "../uart_driver/build.sh",
-        "../tty_driver/src",
-        "../tty_driver/Cargo.toml",
-        "../tty_driver/Cargo.lock",
-        "../tty_driver/build.sh",
+        "../driver_uart/src",
+        "../driver_blk/src",
+        "../driver_blk/Cargo.toml",
+        "../driver_blk/Cargo.lock",
+        "../driver_blk/build.sh",
+        "../driver_uart/Cargo.toml",
+        "../driver_uart/Cargo.lock",
+        "../driver_uart/build.sh",
+        "../driver_tty/src",
+        "../driver_tty/Cargo.toml",
+        "../driver_tty/Cargo.lock",
+        "../driver_tty/build.sh",
         "../serverlib/src",
         "../serverlib/Cargo.toml",
         "../serverlib/linker/server.ld",
@@ -22,7 +22,7 @@ fn main() {
     println!("cargo:rerun-if-env-changed=UART_HEAP_SIZE");
     println!("cargo:rerun-if-env-changed=TTY_HEAP_SIZE");
     println!("cargo:rerun-if-env-changed=BLK_HEAP_SIZE");
-    for server in ["uart_driver", "tty_driver", "blk_driver"] {
+    for server in ["driver_uart", "driver_tty", "driver_blk"] {
         let status = std::process::Command::new("sh")
             .arg(format!("../{server}/build.sh"))
             .env_remove("CARGO_ENCODED_RUSTFLAGS")

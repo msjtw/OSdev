@@ -20,6 +20,6 @@ the default fixture reuses `build/rootfs.ext4` if it already exists.
 
 The QEMU concurrent-client case is a real-descriptor smoke test: its pipe
 announcement and settling delay do not establish the exact TTY read-enqueue point.
-`tty_driver/tests/concurrent.rs` deterministically checks retained reads alongside
+`driver_tty/tests/concurrent.rs` deterministically checks retained reads alongside
 writes/settings using actual components and IPC callbacks, without sleeps. Those
 host tests do not exercise Linux descriptor dispatch or the executable event loop.

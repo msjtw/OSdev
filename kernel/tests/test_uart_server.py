@@ -33,7 +33,7 @@ def test_uart_server_build_install_and_receive_loop(address, peer, tmp_path, ker
     for tool in ("clang", "debugfs", "mkfs.ext4", "make"):
         if shutil.which(tool) is None:
             pytest.fail(f"UART server tests require host tool: {tool}")
-    driver = ROOT.parent / "uart_driver"
+    driver = ROOT.parent / "driver_uart"
     binary = Path(subprocess.check_output(["sh", str(driver / "build.sh")],
                                          cwd=driver, text=True).strip())
     image = tmp_path / "rootfs.ext4"

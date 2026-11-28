@@ -7,7 +7,7 @@ edition = "2024"
 custom-panic = []
 
 [dependencies]
-serverlib = { path = "../../../../serverlib" }
+serverlib = { path = "../../../../serverlib", features = ["userspace"] }
 
 [profile.dev]
 panic = "abort"

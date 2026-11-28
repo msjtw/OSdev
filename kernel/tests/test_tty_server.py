@@ -19,7 +19,7 @@ from boot_roles import read_roles
 def test_tty_server(tmp_path, role_kernel, role_socket, rootfs_image, request, heap_size):
     kernel_binary = role_kernel
     if heap_size is not None:
-        driver = ROOT.parent / "tty_driver"
+        driver = ROOT.parent / "driver_tty"
         env = dict(os.environ, TTY_HEAP_SIZE=str(heap_size))
         binary = Path(subprocess.check_output(
             ["sh", str(driver / "build.sh")], cwd=driver, env=env, text=True,
