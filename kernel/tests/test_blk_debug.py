@@ -42,7 +42,7 @@ class Cancel(gdb.Breakpoint):
         return (int(proc.dereference()["fs_caller"]) == 0
                 and int(proc.dereference()["id"]) != 0
                 and "Some" in str(proc.dereference()["ipc"]["pending_call"]))
-checkpoint = Cancel("src/process/ipc/transport.rs:106")
+checkpoint = Cancel("src/ipc/transport.rs:90")
 end
 continue
 python
@@ -58,7 +58,7 @@ peer = next(base + i for i in range(32)
 def request_ids():
     queue = peer.dereference()["ipc"]["inbox"]["requests"]
     pointer = queue["buf"]["inner"]["ptr"]["pointer"]["pointer"]
-    items = pointer.cast(gdb.lookup_type("main::process::ipc::state::Request").pointer())
+    items = pointer.cast(gdb.lookup_type("main::ipc::state::Request").pointer())
     cap = int.from_bytes(gdb.selected_inferior().read_memory(
         int(queue["buf"]["inner"]["cap"].address), 4).tobytes(), "little")
     return [int(items[(int(queue["head"]) + i) % cap]["id"]) for i in range(int(queue["len"]))]
@@ -68,7 +68,7 @@ value = int(signal_field) | (1 << (SIGNAL_NUMBER - 1))
 gdb.selected_inferior().write_memory(int(signal_field.address), value.to_bytes(8, "little"))
 checkpoint.delete()
 end
-break main::process::ipc::transport::cancel_call
+break main::ipc::transport::cancel_call
 continue
 finish
 python
@@ -100,7 +100,7 @@ def put(value, number):
 def entries(proc):
     requests = proc.dereference()["ipc"]["inbox"]["requests"]
     pointer = requests["buf"]["inner"]["ptr"]["pointer"]["pointer"]
-    items = pointer.cast(gdb.lookup_type("main::process::ipc::state::Request").pointer())
+    items = pointer.cast(gdb.lookup_type("main::ipc::state::Request").pointer())
     capacity = word(int(requests["buf"]["inner"]["cap"].address))
     return [items[(int(requests["head"]) + i) % capacity] for i in range(int(requests["len"]))]
 class Receive(gdb.Breakpoint):
@@ -111,7 +111,7 @@ class Receive(gdb.Breakpoint):
                 self.proc, self.item = proc, item
                 return True
         return False
-receive = Receive("main::process::ipc::transport::serv_receive")
+receive = Receive("main::ipc::transport::serv_receive")
 end
 continue
 python
@@ -136,7 +136,7 @@ class Reply(gdb.Breakpoint):
     def stop(self):
         return (int(gdb.parse_and_eval("proc")) == int(blkproc)
                 and int(gdb.parse_and_eval("id")) == request_id)
-reply = Reply("main::process::ipc::transport::serv_reply")
+reply = Reply("main::ipc::transport::serv_reply")
 def current():
     return next(r for r in entries(blkproc) if int(r["id"]) == request_id)
 def issue(operation, index=0, payload=None):
@@ -173,7 +173,7 @@ def find_field(value, name, depth=0):
                 pass
     raise LookupError(name)
 gdb.execute("set language c")
-reservation = gdb.parse_and_eval("'main::process::blk_dma::RESERVED'")
+reservation = gdb.parse_and_eval("'main::servers::blk_dma::RESERVED'")
 client = gdb.parse_and_eval("'main::fs::CLIENT'")
 gdb.execute("set language auto")
 workspace = int(find_field(reservation, "physical_base"))
@@ -213,7 +213,7 @@ class Periodic(gdb.Breakpoint):
         return ((submissions() - before_periodic) % 65536 >= 2
                 and word(used + 2, 2) == submissions()
                 and word(workspace + 216, 2) == submissions())
-periodic = Periodic("main::process::ipc::transport::serv_reply")
+periodic = Periodic("main::ipc::transport::serv_reply")
 gdb.execute("continue")
 print("BLK030_PERIODIC_FLUSH_COMPLETE")
 periodic.delete()
@@ -248,7 +248,7 @@ exit_point.delete()
 class Scheduler(gdb.Breakpoint):
     def stop(self):
         return "Zombie" in str(blkproc.dereference()["state"])
-scheduler = Scheduler("main::process::uart_poll::service")
+scheduler = Scheduler("main::servers::uart_poll::service")
 gdb.execute("continue")
 print("BLK030_SERVER_EXIT", blkproc.dereference()["state"])
 gdb.execute("set language c")

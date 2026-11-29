@@ -4,9 +4,9 @@
 extern crate alloc;
 
 use serverlib::{
-    Args, Error, Result,
     abi::{SYS_READ, SYS_WRITE},
-    ipc, runtime, syscall, tty,
+    error::{Error, Result},
+    ipc::{self, transport}, runtime::{self, Args}, syscall, tty,
 };
 use tty_driver::{
     pending::PendingReads,
@@ -40,7 +40,7 @@ fn run(args: Args) -> ! {
     let mut uart = UartTransfers::new(uart_pid);
     let mut readiness = ReadinessPublisher::default();
     if readiness
-        .publish(&terminal, tty::publish_readiness)
+        .publish(&terminal, tty::mechanisms::publish_readiness)
         .is_err()
     {
         syscall::exit(runtime::EXIT_FAILURE);
@@ -49,21 +49,21 @@ fn run(args: Args) -> ! {
     loop {
         // Only the boot-assigned terminal owns automatic hardware input.
         if retry_input && terminal.session_id.is_some() {
-            match uart.start_input(|pid, message| unsafe { ipc::submit(pid, message) }) {
+            match uart.start_input(|pid, message| unsafe { transport::submit(pid, message) }) {
                 Ok(()) | Err(Error::ENOMEM) => {}
                 Err(_) => syscall::exit(runtime::EXIT_FAILURE),
             }
         }
         let mut retry_output = true;
         let mut settings_reply = None;
-        match ipc::receive_event() {
+        match transport::receive_event() {
             Ok(ipc::Event::Request(request)) => {
                 retry_input = true;
                 settings_reply = handle_request(&mut terminal, &mut reads, &mut uart, request);
             }
             Ok(ipc::Event::Completion { id, result }) => {
                 retry_output =
-                    match uart.complete(id, result, |id, result| ipc::reply(id, result, None)) {
+                    match uart.complete(id, result, |id, result| transport::reply(id, result, None)) {
                         Ok(CompletionAction::PumpOutput) => {
                             retry_input = true;
                             true
@@ -74,7 +74,7 @@ fn run(args: Args) -> ! {
                         }
                         Ok(CompletionAction::InputFailed(error)) => {
                             retry_input = false;
-                            if reads.fail(error, ipc::reply).is_err() {
+                            if reads.fail(error, transport::reply).is_err() {
                                 syscall::exit(runtime::EXIT_FAILURE);
                             }
                             // Retry only after another client/output event, not this error.
@@ -87,19 +87,19 @@ fn run(args: Args) -> ! {
             Err(_) => syscall::exit(runtime::EXIT_FAILURE),
         }
         let effects =
-            match tty_driver::progress::input(&mut uart, &mut terminal, &mut reads, ipc::reply) {
+            match tty_driver::progress::input(&mut uart, &mut terminal, &mut reads, transport::reply) {
                 Ok(effects) => effects,
                 Err(_) => syscall::exit(runtime::EXIT_FAILURE),
             };
         if terminal
-            .deliver_interrupts(effects.interrupts, tty::signal_group)
+            .deliver_interrupts(effects.interrupts, tty::mechanisms::signal_group)
             .is_err()
         {
             syscall::exit(runtime::EXIT_FAILURE);
         }
         if readiness
-            .publish_then_ack(&terminal, settings_reply, tty::publish_readiness,
-                |id| ipc::reply(id, Ok(0), None))
+            .publish_then_ack(&terminal, settings_reply, tty::mechanisms::publish_readiness,
+                |id| transport::reply(id, Ok(0), None))
             .is_err()
         {
             syscall::exit(runtime::EXIT_FAILURE);
@@ -107,8 +107,8 @@ fn run(args: Args) -> ! {
         if retry_output
             && uart
                 .pump(
-                    |pid, message| unsafe { ipc::submit(pid, message) },
-                    |id, result| ipc::reply(id, result, None),
+                    |pid, message| unsafe { transport::submit(pid, message) },
+                    |id, result| transport::reply(id, result, None),
                 )
                 .is_err()
         {
@@ -126,7 +126,7 @@ fn handle_request(
 ) -> Option<usize> {
     let mut settings_reply = None;
     if let Err(error) = dispatch(terminal, reads, uart, request, &mut settings_reply) {
-        if ipc::reply(request.id, Err(error), None).is_ok() {
+        if transport::reply(request.id, Err(error), None).is_ok() {
             return None;
         }
         syscall::exit(runtime::EXIT_FAILURE);
@@ -145,25 +145,25 @@ fn dispatch(
 ) -> Result<()> {
     let message = request.message;
     if matches!(message.operation, SYS_READ | SYS_WRITE) && message.args[2] == 0 {
-        return ipc::reply(request.id, Ok(0), None);
+        return transport::reply(request.id, Ok(0), None);
     }
     if message.operation == SYS_READ {
         return reads.push(request.id, message.args[2]);
     }
     if message.operation == SYS_WRITE {
-        return uart.write(request.id, message.args[2], ipc::read_payload);
+        return uart.write(request.id, message.args[2], transport::read_payload);
     }
     if message.operation != tty::IOCTL {
         return Err(Error::ENOSYS);
     }
     match message.args[3] {
-        tty::TCGETS => ipc::reply(request.id, Ok(0), Some(&terminal.termios().to_bytes())),
+        tty::TCGETS => transport::reply(request.id, Ok(0), Some(&terminal.termios().to_bytes())),
         tty::TCSETS => {
             if message.args[2] < tty::Termios::SIZE {
                 return Err(Error::EINVAL);
             }
             let mut bytes = [0; tty::Termios::SIZE];
-            ipc::read_payload(request.id, 0, &mut bytes)?;
+            transport::read_payload(request.id, 0, &mut bytes)?;
             terminal.set_termios(tty::Termios::from_bytes(&bytes)?);
             *settings_reply = Some(request.id);
             Ok(())
@@ -172,9 +172,9 @@ fn dispatch(
             let mut bytes = [0; 8];
             bytes[..2].copy_from_slice(&24u16.to_ne_bytes());
             bytes[2..4].copy_from_slice(&80u16.to_ne_bytes());
-            ipc::reply(request.id, Ok(0), Some(&bytes))
+            transport::reply(request.id, Ok(0), Some(&bytes))
         }
-        tty::TIOCGPGRP => ipc::reply(
+        tty::TIOCGPGRP => transport::reply(
             request.id,
             Ok(0),
             Some(&(terminal.foreground_pgid.unwrap_or(0) as u32).to_ne_bytes()),
@@ -184,14 +184,14 @@ fn dispatch(
                 return Err(Error::EINVAL);
             }
             let mut bytes = [0; 4];
-            ipc::read_payload(request.id, 0, &mut bytes)?;
+            transport::read_payload(request.id, 0, &mut bytes)?;
             terminal.set_foreground(
                 request.id,
                 u32::from_ne_bytes(bytes) as usize,
-                tty::caller_session,
-                tty::validate_foreground,
+                tty::mechanisms::caller_session,
+                tty::mechanisms::validate_foreground,
             )?;
-            ipc::reply(request.id, Ok(0), None)
+            transport::reply(request.id, Ok(0), None)
         }
         _ => Err(Error::ENOTTY),
     }

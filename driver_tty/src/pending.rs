@@ -1,5 +1,5 @@
 use alloc::collections::VecDeque;
-use serverlib::{Error, Result};
+use serverlib::error::{Error, Result};
 
 use crate::tty::Tty;
 

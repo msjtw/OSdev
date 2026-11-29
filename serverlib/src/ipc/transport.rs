@@ -30,15 +30,6 @@ pub fn receive_event() -> Result<Event> {
     event.try_into()
 }
 
-pub unsafe fn call(destination: usize, message: &Message) -> Result<usize> {
-    decode(unsafe {
-        syscall(
-            abi::SYS_IPC_CALL,
-            [destination, message as *const Message as usize, 0, 0, 0, 0],
-        )
-    })
-}
-
 pub fn receive() -> Result<Request> {
     let mut message = Message::default();
     let id = decode(unsafe {
@@ -48,6 +39,15 @@ pub fn receive() -> Result<Request> {
         )
     })?;
     Ok(Request { id, message })
+}
+
+pub unsafe fn call(destination: usize, message: &Message) -> Result<usize> {
+    decode(unsafe {
+        syscall(
+            abi::SYS_IPC_CALL,
+            [destination, message as *const Message as usize, 0, 0, 0, 0],
+        )
+    })
 }
 
 pub fn read_payload(id: usize, offset: usize, destination: &mut [u8]) -> Result<usize> {

@@ -5,15 +5,17 @@ extern crate alloc;
 
 use alloc::{boxed::Box, string::String, vec::Vec};
 use serverlib::{
-    Args, Error,
-    abi::{CUSTOM_BIT, Message},
-    ipc,
-    runtime::EXIT_USAGE,
+    abi::{CUSTOM_OPERATION_BIT, Message},
+    error::{Error, decode},
+    ipc::{self, transport},
+    runtime::{Args, EXIT_USAGE},
     syscall,
 };
 
-const ECHO: usize = CUSTOM_BIT | 0x100;
+const ECHO: usize = CUSTOM_OPERATION_BIT | 0x100;
 const ROUNDS: usize = 6;
+const SYS_WRITE: usize = 64;
+const SYS_GETPID: usize = 172;
 
 #[cfg(not(feature = "custom-panic"))]
 serverlib::entry!(run);
@@ -27,7 +29,7 @@ fn custom_panic(_: &core::panic::PanicInfo<'_>) -> ! {
 
 fn run(args: Args) -> ! {
     unsafe extern "C" {
-        #[link_name = "__global_pointer$"]
+        #[link_name = "__server_global_pointer"]
         static GP: u8;
     }
     let gp: usize;
@@ -36,7 +38,7 @@ fn run(args: Args) -> ! {
     unsafe { core::arch::asm!("mv {}, sp", out(reg) sp, options(nomem, nostack)) };
     assert_eq!(gp, core::ptr::addr_of!(GP) as usize);
     assert_eq!(sp % serverlib::runtime::STACK_ALIGNMENT, 0);
-    assert!(syscall::getpid().unwrap() > 1);
+    assert!(pid() > 1);
     assert!(!args.is_empty());
     assert!(args.get(args.len()).is_none());
     match args.get(1).map(|s| s.to_bytes()) {
@@ -48,7 +50,7 @@ fn run(args: Args) -> ! {
             syscall::exit(0)
         }
         Some(b"after-async-exec") => {
-            assert_eq!(ipc::cancel(args.parse_usize(2).unwrap()), Err(Error::ESRCH));
+            assert_eq!(transport::cancel(args.parse_usize(2).unwrap()), Err(Error::ESRCH));
             test_async()
         }
         Some(b"async-interrupt") => test_async_interrupt(),
@@ -71,7 +73,7 @@ fn run(args: Args) -> ! {
     }
     match args.parse_usize(1) {
         Ok(0x10000000) => {
-            syscall::write(1, b"SERVER_RUNTIME_OK\n").unwrap();
+            stdout(b"SERVER_RUNTIME_OK\n");
             syscall::exit(0)
         }
         Err(Error::EOVERFLOW) => syscall::exit(EXIT_USAGE),
@@ -80,49 +82,63 @@ fn run(args: Args) -> ! {
 }
 
 fn self_request(id: usize) {
-    match ipc::receive_event().unwrap() {
+    match transport::receive_event().unwrap() {
         ipc::Event::Request(request) => assert_eq!(request.id, id),
         _ => panic!("expected request"),
     }
 }
 
+fn pid() -> usize {
+    decode(unsafe { syscall::syscall(SYS_GETPID, [0; 6]) }).unwrap()
+}
+
+fn stdout(bytes: &[u8]) {
+    decode(unsafe {
+        syscall::syscall(
+            SYS_WRITE,
+            [1, bytes.as_ptr() as usize, bytes.len(), 0, 0, 0],
+        )
+    })
+    .unwrap();
+}
+
 fn test_async() -> ! {
-    let pid = syscall::getpid().unwrap();
+    let pid = pid();
     let mut bytes = *b"abcdefgh";
     let message = Message { operation: ECHO, args: [0, bytes.as_mut_ptr() as usize, bytes.len(), 0, 0, 0], ..Message::default() };
-    let cancelled = unsafe { ipc::submit(pid, &message) }.unwrap();
-    ipc::cancel(cancelled).unwrap();
-    let id = unsafe { ipc::submit(pid, &message) }.unwrap();
+    let cancelled = unsafe { transport::submit(pid, &message) }.unwrap();
+    transport::cancel(cancelled).unwrap();
+    let id = unsafe { transport::submit(pid, &message) }.unwrap();
     self_request(id);
     let mut copy = [0; 8];
-    assert_eq!(ipc::read_payload(id, 0, &mut copy), Ok(8));
+    assert_eq!(transport::read_payload(id, 0, &mut copy), Ok(8));
     assert_eq!(&copy, b"abcdefgh");
-    ipc::cancel(id).unwrap();
-    assert_eq!(ipc::read_payload(id, 0, &mut copy), Err(Error::ESRCH));
-    ipc::reply(id, Ok(4), Some(b"late")).unwrap();
-    let fresh = unsafe { ipc::submit(pid, &message) }.unwrap();
+    transport::cancel(id).unwrap();
+    assert_eq!(transport::read_payload(id, 0, &mut copy), Err(Error::ESRCH));
+    transport::reply(id, Ok(4), Some(b"late")).unwrap();
+    let fresh = unsafe { transport::submit(pid, &message) }.unwrap();
     self_request(fresh);
-    ipc::reply(id, Ok(4), Some(b"late")).unwrap();
-    ipc::reply(fresh, Ok(4), Some(b"done")).unwrap();
+    transport::reply(id, Ok(4), Some(b"late")).unwrap();
+    transport::reply(fresh, Ok(4), Some(b"done")).unwrap();
     let raw = unsafe { syscall::syscall(serverlib::abi::SYS_IPC_RECEIVE_EVENT, [usize::MAX, 0, 0, 0, 0, 0]) };
     assert_eq!(raw, Error::EFAULT.into_raw());
-    assert_eq!(ipc::receive_event(), Ok(ipc::Event::Completion { id: fresh, result: Ok(4) }));
+    assert_eq!(transport::receive_event(), Ok(ipc::Event::Completion { id: fresh, result: Ok(4) }));
     assert_eq!(&bytes, b"doneefgh"); // Neither stale reply wrote "late".
-    assert_eq!(ipc::cancel(fresh), Err(Error::ESRCH));
-    let id = unsafe { ipc::submit(pid, &message) }.unwrap();
+    assert_eq!(transport::cancel(fresh), Err(Error::ESRCH));
+    let id = unsafe { transport::submit(pid, &message) }.unwrap();
     self_request(id);
-    ipc::reply(id, Ok(0), None).unwrap();
-    ipc::cancel(id).unwrap(); // Completed but not yet consumed.
-    let missing = unsafe { ipc::submit(usize::MAX, &message) }.unwrap();
-    ipc::cancel(missing).unwrap();
-    let first = unsafe { ipc::submit(pid, &Message::default()) }.unwrap();
-    let second = unsafe { ipc::submit(pid, &Message::default()) }.unwrap();
+    transport::reply(id, Ok(0), None).unwrap();
+    transport::cancel(id).unwrap(); // Completed but not yet consumed.
+    let missing = unsafe { transport::submit(usize::MAX, &message) }.unwrap();
+    transport::cancel(missing).unwrap();
+    let first = unsafe { transport::submit(pid, &Message::default()) }.unwrap();
+    let second = unsafe { transport::submit(pid, &Message::default()) }.unwrap();
     self_request(first);
     self_request(second);
-    ipc::cancel(first).unwrap();
-    ipc::reply(first, Ok(0), None).unwrap();
-    ipc::reply(second, Err(Error::EINTR), None).unwrap();
-    assert_eq!(ipc::receive_event(), Ok(ipc::Event::Completion {
+    transport::cancel(first).unwrap();
+    transport::reply(first, Ok(0), None).unwrap();
+    transport::reply(second, Err(Error::EINTR), None).unwrap();
+    assert_eq!(transport::receive_event(), Ok(ipc::Event::Completion {
         id: second, result: Err(Error::EINTR),
     }));
 
@@ -130,26 +146,26 @@ fn test_async() -> ! {
     let child = unsafe { syscall::syscall(220, [17, 0, 0, 0, 0, 0]) };
     assert!((child as isize) >= 0);
     if child == 0 {
-        unsafe { ipc::submit(pid, &message) }.unwrap();
+        unsafe { transport::submit(pid, &message) }.unwrap();
         syscall::exit(0);
     }
     let mut info = [0usize; 32];
     assert_eq!(unsafe { syscall::syscall(95, [0, 0, info.as_mut_ptr() as usize, 4, 0, 0]) }, 0);
-    let id = unsafe { ipc::submit(pid, &message) }.unwrap();
+    let id = unsafe { transport::submit(pid, &message) }.unwrap();
     self_request(id);
-    ipc::cancel(id).unwrap();
-    syscall::write(1, b"ASYNC_OK\n").unwrap();
+    transport::cancel(id).unwrap();
+    stdout(b"ASYNC_OK\n");
     syscall::exit(0)
 }
 
 fn test_async_exec() -> ! {
-    let pid = syscall::getpid().unwrap();
-    let id = unsafe { ipc::submit(pid, &Message::default()) }.unwrap();
+    let pid = pid();
+    let id = unsafe { transport::submit(pid, &Message::default()) }.unwrap();
     let bad_argv = [c"/lorem.txt".as_ptr() as usize, 0];
     let raw = unsafe { syscall::syscall(221, [bad_argv[0], bad_argv.as_ptr() as usize, 0, 0, 0, 0]) };
     assert_eq!(raw, Error::from_code(8).unwrap().into_raw());
-    ipc::cancel(id).unwrap(); // Failed exec must not cancel it.
-    let id = unsafe { ipc::submit(pid, &Message::default()) }.unwrap();
+    transport::cancel(id).unwrap(); // Failed exec must not cancel it.
+    let id = unsafe { transport::submit(pid, &Message::default()) }.unwrap();
     let text = alloc::ffi::CString::new(alloc::format!("{id}")).unwrap();
     let argv = [c"/runtime-test".as_ptr(), c"after-async-exec".as_ptr(), text.as_ptr(), core::ptr::null()];
     unsafe { syscall::syscall(221, [argv[0] as usize, argv.as_ptr() as usize, 0, 0, 0, 0]) };
@@ -159,11 +175,11 @@ fn test_async_exec() -> ! {
 // External syscall regression only: parent and child synchronize through real
 // blocking IPC, keeping buffers owned until completion/cancellation.
 fn control(parent: usize) {
-    assert_eq!(unsafe { ipc::call(parent, &Message::default()) }, Ok(0));
+    assert_eq!(unsafe { transport::call(parent, &Message::default()) }, Ok(0));
 }
 
 fn incoming() -> ipc::Request {
-    match ipc::receive_event().unwrap() {
+    match transport::receive_event().unwrap() {
         ipc::Event::Request(request) => request,
         _ => panic!("expected incoming request"),
     }
@@ -175,7 +191,7 @@ fn pause() {
 }
 
 fn test_async_cross() -> ! {
-    let parent = syscall::getpid().unwrap();
+    let parent = pid();
     let child = unsafe { syscall::syscall(220, [17, 0, 0, 0, 0, 0]) };
     assert!((child as isize) >= 0);
     if child == 0 {
@@ -185,17 +201,17 @@ fn test_async_cross() -> ! {
             args: [0, bytes.as_mut_ptr() as usize, bytes.len(), 0, 0, 0],
             ..Message::default()
         };
-        let id = unsafe { ipc::submit(parent, &message) }.unwrap();
-        assert_eq!(ipc::receive_event(), Ok(ipc::Event::Completion { id, result: Ok(4) }));
+        let id = unsafe { transport::submit(parent, &message) }.unwrap();
+        assert_eq!(transport::receive_event(), Ok(ipc::Event::Completion { id, result: Ok(4) }));
         assert_eq!(&bytes, b"doneefgh");
 
-        let id = unsafe { ipc::submit(parent, &message) }.unwrap();
+        let id = unsafe { transport::submit(parent, &message) }.unwrap();
         control(parent); // Parent has delivered the submission.
-        ipc::cancel(id).unwrap();
+        transport::cancel(id).unwrap();
         control(parent); // Parent now attempts stale access before acknowledging.
         assert_eq!(&bytes, b"doneefgh");
 
-        unsafe { ipc::submit(parent, &message) }.unwrap();
+        unsafe { transport::submit(parent, &message) }.unwrap();
         control(parent);
         let text = alloc::ffi::CString::new(alloc::format!("{parent}")).unwrap();
         let argv = [c"/runtime-test".as_ptr(), c"after-cross-exec".as_ptr(), text.as_ptr(), core::ptr::null()];
@@ -205,18 +221,18 @@ fn test_async_cross() -> ! {
     let request = incoming();
     assert_eq!(request.message.sender, child);
     let mut copy = [0; 8];
-    assert_eq!(ipc::read_payload(request.id, 0, &mut copy), Ok(8));
+    assert_eq!(transport::read_payload(request.id, 0, &mut copy), Ok(8));
     assert_eq!(&copy, b"abcdefgh");
     pause(); // Let the child block in event receive before completing.
-    ipc::reply(request.id, Ok(4), Some(b"done")).unwrap();
+    transport::reply(request.id, Ok(4), Some(b"done")).unwrap();
     for _ in 0..2 { // Delivered cancellation, then delivered successful exec.
         let abandoned = incoming();
         let handshake = incoming();
-        ipc::reply(handshake.id, Ok(0), None).unwrap();
+        transport::reply(handshake.id, Ok(0), None).unwrap();
         let finished = incoming();
-        assert_eq!(ipc::read_payload(abandoned.id, 0, &mut copy), Err(Error::ESRCH));
-        ipc::reply(abandoned.id, Ok(4), Some(b"late")).unwrap();
-        ipc::reply(finished.id, Ok(0), None).unwrap();
+        assert_eq!(transport::read_payload(abandoned.id, 0, &mut copy), Err(Error::ESRCH));
+        transport::reply(abandoned.id, Ok(4), Some(b"late")).unwrap();
+        transport::reply(finished.id, Ok(0), None).unwrap();
     }
     let mut info = [0usize; 32];
     assert_eq!(unsafe { syscall::syscall(95, [0, 0, info.as_mut_ptr() as usize, 4, 0, 0]) }, 0);
@@ -226,17 +242,17 @@ fn test_async_cross() -> ! {
     if child == 0 {
         let bytes = *b"exitdata";
         let message = Message { operation: ECHO, args: [0, bytes.as_ptr() as usize, 8, 0, 0, 0], ..Message::default() };
-        unsafe { ipc::submit(parent, &message) }.unwrap();
+        unsafe { transport::submit(parent, &message) }.unwrap();
         control(parent);
         syscall::exit(0)
     }
     let abandoned = incoming();
     let handshake = incoming();
-    ipc::reply(handshake.id, Ok(0), None).unwrap();
+    transport::reply(handshake.id, Ok(0), None).unwrap();
     assert_eq!(unsafe { syscall::syscall(95, [0, 0, info.as_mut_ptr() as usize, 4, 0, 0]) }, 0);
-    assert_eq!(ipc::read_payload(abandoned.id, 0, &mut copy), Err(Error::ESRCH));
-    ipc::reply(abandoned.id, Ok(4), Some(b"late")).unwrap();
-    syscall::write(1, b"ASYNC_CROSS_OK\n").unwrap();
+    assert_eq!(transport::read_payload(abandoned.id, 0, &mut copy), Err(Error::ESRCH));
+    transport::reply(abandoned.id, Ok(4), Some(b"late")).unwrap();
+    stdout(b"ASYNC_CROSS_OK\n");
     syscall::exit(0)
 }
 
@@ -252,17 +268,17 @@ fn test_async_interrupt() -> ! {
     assert_eq!(unsafe { syscall::syscall(134, [2, action.as_ptr() as usize, 0, 8, 0, 0]) }, 0);
     let mask = [0usize; 2];
     assert_eq!(unsafe { syscall::syscall(135, [2, mask.as_ptr() as usize, 0, 8, 0, 0]) }, 0);
-    let id = unsafe { ipc::submit(usize::MAX, &Message::default()) }.unwrap();
+    let id = unsafe { transport::submit(usize::MAX, &Message::default()) }.unwrap();
     let blocked = [2usize, 0]; // Keep readiness output from being interrupted.
     assert_eq!(unsafe { syscall::syscall(135, [0, blocked.as_ptr() as usize, 0, 8, 0, 0]) }, 0);
-    syscall::write(1, b"ASYNC_WAIT\n").unwrap();
+    stdout(b"ASYNC_WAIT\n");
     // An early signal may run its handler here. The host sends bounded retries
     // until a signal genuinely interrupts receive_event below.
     assert_eq!(unsafe { syscall::syscall(135, [2, mask.as_ptr() as usize, 0, 8, 0, 0]) }, 0);
-    assert_eq!(ipc::receive_event(), Err(Error::EINTR));
+    assert_eq!(transport::receive_event(), Err(Error::EINTR));
     assert_eq!(unsafe { syscall::syscall(135, [0, blocked.as_ptr() as usize, 0, 8, 0, 0]) }, 0);
-    ipc::cancel(id).unwrap(); // Interrupted receive did not release the operation.
-    syscall::write(1, b"ASYNC_INTR_OK\n").unwrap();
+    transport::cancel(id).unwrap(); // Interrupted receive did not release the operation.
+    stdout(b"ASYNC_INTR_OK\n");
     syscall::exit(0)
 }
 
@@ -324,7 +340,7 @@ fn test_heap() -> ! {
         extra = Vec::new();
     }
     assert!(extra.try_reserve_exact(end - start + 1).is_err());
-    syscall::write(1, b"SERVER_HEAP_OK\n").unwrap();
+    stdout(b"SERVER_HEAP_OK\n");
     syscall::exit(0)
 }
 
@@ -348,7 +364,7 @@ fn pattern(index: usize, round: usize) -> u8 {
 fn ipc_server() -> ! {
     let mut previous_id = None;
     for round in 0..ROUNDS {
-        let request = ipc::receive().unwrap();
+        let request = transport::receive().unwrap();
         assert_ne!(Some(request.id), previous_id);
         previous_id = Some(request.id);
         let message = request.message;
@@ -360,33 +376,32 @@ fn ipc_server() -> ! {
         let mut bytes = Vec::new();
         if bytes.try_reserve_exact(message.args[2]).is_err() {
             assert_eq!(round, 3);
-            ipc::reply(request.id, Err(Error::ENOMEM), None).unwrap();
+            transport::reply(request.id, Err(Error::ENOMEM), None).unwrap();
             continue;
         }
         bytes.resize(message.args[2], 0u8);
         let split = bytes.len() / 2;
         assert_eq!(
-            ipc::read_payload(request.id, 0, &mut bytes[..split]),
+            transport::read_payload(request.id, 0, &mut bytes[..split]),
             Ok(split)
         );
         assert_eq!(
-            ipc::read_payload(request.id, split, &mut bytes[split..]),
+            transport::read_payload(request.id, split, &mut bytes[split..]),
             Ok(bytes.len() - split)
         );
         for (index, byte) in bytes.iter_mut().enumerate() {
             assert_eq!(*byte, pattern(index, round));
             *byte ^= 0x5a;
         }
-        ipc::reply(request.id, Ok(bytes.len()), Some(&bytes)).unwrap();
-        assert_eq!(ipc::read_payload(request.id, 0, &mut []), Err(Error::ESRCH));
+        transport::reply(request.id, Ok(bytes.len()), Some(&bytes)).unwrap();
+        assert_eq!(transport::read_payload(request.id, 0, &mut []), Err(Error::ESRCH));
         // Vec drops each iteration; the next request must be able to reuse it.
     }
-    syscall::write(1, b"SERVER_RUNTIME_SERVER_OK\n").unwrap();
+    stdout(b"SERVER_RUNTIME_SERVER_OK\n");
     syscall::exit(0)
 }
 
 fn ipc_client(destination: usize) -> ! {
-    assert_eq!(syscall::read(0, &mut []), Ok(0));
     for round in 0..ROUNDS {
         let length = ipc_length(round);
         let mut bytes = Vec::new();
@@ -398,7 +413,7 @@ fn ipc_client(destination: usize) -> ! {
             sender: 0, // Kernel must replace this claimed sender.
             operation: ECHO,
             args: [
-                syscall::getpid().unwrap(),
+                pid(),
                 bytes.as_mut_ptr() as usize,
                 length,
                 round,
@@ -408,7 +423,7 @@ fn ipc_client(destination: usize) -> ! {
         };
         // The live buffer stays allocated and untouched until call returns.
         // Round 3 must fail reservation before the server reads any payload.
-        let result = unsafe { ipc::call(destination, &message) };
+        let result = unsafe { transport::call(destination, &message) };
         if round == 3 {
             assert_eq!(result, Err(Error::ENOMEM));
         } else {
@@ -418,6 +433,6 @@ fn ipc_client(destination: usize) -> ! {
             }
         }
     }
-    syscall::write(1, b"SERVERLIB_IPC_OK\n").unwrap();
+    stdout(b"SERVERLIB_IPC_OK\n");
     syscall::exit(0)
 }

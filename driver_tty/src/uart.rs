@@ -1,8 +1,8 @@
 use crate::tty::Tty;
 use alloc::{collections::VecDeque, vec::Vec};
 use serverlib::{
-    Error, Result,
     abi::{Message, SYS_READ, SYS_WRITE},
+    error::{Error, Result},
 };
 
 struct Output {

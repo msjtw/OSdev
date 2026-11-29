@@ -5,7 +5,7 @@ extern crate alloc;
 mod abi;
 #[path = "../../src/errno.rs"]
 mod errno;
-#[path = "../../src/process/ipc/state.rs"]
+#[path = "../../src/ipc/state.rs"]
 mod state;
 #[path = "../../src/structures.rs"]
 mod structures;
@@ -204,20 +204,12 @@ fn repeated_completion_does_not_overwrite_the_first_result() {
 }
 
 #[test]
-fn retained_payload_transfers_only_on_success() {
+fn kernel_payload_is_transferred_to_the_inbox() {
     let mut inbox = Inbox::default();
     let mut ids = Counter::default();
-    let mut data = Some(vec![1, 2, 3]);
-    assert!(
-        inbox
-            .push_retained(&mut ids, 7, Message::default(), &mut data)
-            .is_err()
-    );
-    assert_eq!(data.as_deref(), Some([1, 2, 3].as_slice()));
     let id = inbox
-        .push_retained(&mut ids, 0, Message::default(), &mut data)
+        .push(&mut ids, 0, Message::default(), Some(vec![1, 2, 3]))
         .unwrap();
-    assert!(data.is_none());
     assert_eq!(
         inbox.get(id).unwrap().kernel_data.as_deref(),
         Some([1, 2, 3].as_slice())

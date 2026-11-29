@@ -5,13 +5,13 @@ extern crate alloc;
 mod abi;
 #[path = "../../src/errno.rs"]
 mod errno;
-#[path = "../../src/process/ipc/state.rs"]
+#[path = "../../src/ipc/state.rs"]
 mod ipc;
-#[path = "../../src/process/blk_poll/state.rs"]
+#[path = "../../src/servers/blk_poll/state.rs"]
 mod poll;
 #[path = "../../src/structures.rs"]
 mod structures;
-#[path = "../../src/process/uart_poll/state.rs"]
+#[path = "../../src/servers/uart_poll/state.rs"]
 mod uart;
 
 use std::{

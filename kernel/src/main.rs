@@ -8,10 +8,12 @@ mod csr;
 mod drivers;
 pub mod errno;
 mod fs;
+mod ipc;
 mod kernel;
 pub mod lock;
 mod log;
 mod process;
+mod servers;
 pub mod structures;
 pub mod vfs;
 pub mod virtmemory;
@@ -22,9 +24,10 @@ use spin::Once;
 
 use core::arch::global_asm;
 use core::panic::PanicInfo;
-use core::ptr::write_volatile;
+use core::ptr::{read_volatile, write_volatile};
 
 use crate::kernel::{Cpu, Kernel};
+use crate::servers::blk_dma::Reservation;
 use crate::process::trap::init_trap;
 use crate::process::trap::trampoline::{userret, uservec};
 use crate::virtmemory::{PAGESIZE, PTE_R, PTE_U, PTE_W, RAMEND, UART};
@@ -33,6 +36,9 @@ const UART_IMAGE: &[u8] =
     include_bytes!("../../driver_uart/target/riscv32ima-unknown-none-elf/release/uart_driver");
 const TTY_IMAGE: &[u8] =
     include_bytes!("../../driver_tty/target/riscv32ima-unknown-none-elf/release/tty_driver");
+const BLK_IMAGE: &[u8] =
+    include_bytes!("../../driver_blk/target/riscv32ima-unknown-none-elf/release/blk_driver");
+const BLK_DMA_VIRTUAL: usize = 0x3000_0000;
 
 #[global_allocator]
 static HEAP_ALLOCATOR: allocator::LockedHeap<32> = allocator::LockedHeap::<32>::new();
@@ -61,6 +67,18 @@ global_asm!(
 
 // FIX: Stack guard pages don't work,
 // stack-overflow causes infinite trapping.
+
+fn select_blk_mmio() -> Result<usize, ()> {
+    for base in (0x1000_1000usize..=0x1000_8000).step_by(PAGESIZE) {
+        // Identity reads are the kernel's only device access.
+        let magic = unsafe { read_volatile(base as *const u32) };
+        let id = unsafe { read_volatile((base + 8) as *const u32) };
+        if magic == 0x7472_6976 && id == 2 {
+            return Ok(base);
+        }
+    }
+    Err(())
+}
 
 #[unsafe(no_mangle)]
 pub extern "C" fn main() -> ! {
@@ -111,14 +129,18 @@ pub extern "C" fn main() -> ! {
         let terminal_sid = init.sid.unwrap();
         let foreground_pgid = init.pgid.unwrap();
 
-        // prepare uart and tty servers
+        // prepare uart, tty and blk servers
         let uart = kernel.allocproc().unwrap();
         unsafe { uart.lock.unlock_manual() };
         let uart_pid = uart.pid.unwrap();
+
         let tty = kernel.allocproc().unwrap();
         unsafe { tty.lock.unlock_manual() };
         let tty_pid = tty.pid.unwrap();
 
+        let blk = kernel.allocproc().unwrap();
+        unsafe { blk.lock.unlock_manual() };
+        let blk_pid = blk.pid.unwrap();
 
         // UART server
         // to fight borrow checker
@@ -158,16 +180,50 @@ pub extern "C" fn main() -> ! {
         )
         .expect("failed to exec tty");
 
+        // BLK server
+        let mmio = select_blk_mmio().expect("failed to find BLK MMIO device");
+        let reservation = Reservation::reserve().expect("failed to reserve BLK DMA workspace");
+        let blk_args = [
+            format!("{mmio:#x}"),
+            format!("{BLK_DMA_VIRTUAL:#x}"),
+            format!("{:#x}", reservation.physical_base()),
+            format!("{}", reservation.size()),
+        ];
+        let blk = kernel
+            .process_table
+            .iter_mut()
+            .find(|proc| proc.pid == Some(blk_pid))
+            .unwrap();
+        blk.kexec_bytes(
+            BLK_IMAGE,
+            vec![
+                "blk_driver",
+                &blk_args[0],
+                &blk_args[1],
+                &blk_args[2],
+                &blk_args[3],
+            ],
+        )
+        .expect("failed to exec BLK");
+        blk.pagetable
+            .pagetable
+            .map(mmio, mmio, PAGESIZE, PTE_U | PTE_R | PTE_W)
+            .expect("failed to map BLK MMIO");
+        reservation
+            .map_into(blk, BLK_DMA_VIRTUAL)
+            .expect("failed to map BLK DMA workspace");
+
         // once all servers are ready mark them runnable
         for proc in &mut kernel.process_table {
-            if proc.pid == Some(uart_pid) || proc.pid == Some(tty_pid) {
+            if proc.pid == Some(uart_pid) || proc.pid == Some(tty_pid) || proc.pid == Some(blk_pid)
+            {
                 proc.state = process::ProcState::Runnable;
             }
         }
 
         kernel.uart_poll.configure(uart_pid);
         kernel.tty_pid = Some(tty_pid);
-        process::blk_boot::provision(&mut kernel).expect("failed to provision BLK");
+        kernel.blk_poll.configure(blk_pid);
     }
     log::info!("into the schedulervere");
     process::scheduler();
@@ -187,7 +243,12 @@ fn init_start() -> ! {
     assert!(sp >= proc.kstack && sp < proc.kstack + process::KERNEL_STACK_PAGES * PAGESIZE);
     unsafe { process::trap::interrupt_on() };
     log::info!("init: scheduled PID 1 startup");
-    let blk_pid = KERNEL.get().unwrap().lock().blk_poll.destination()
+    let blk_pid = KERNEL
+        .get()
+        .unwrap()
+        .lock()
+        .blk_poll
+        .destination()
         .expect("BLK not configured");
     fs::mount_root(proc, blk_pid).expect("ext4 root mount failed");
     proc.kexec(String::from("/bin/busybox"), vec!["busybox", "sh", "-i"])

@@ -2,7 +2,8 @@ pub(crate) mod state;
 
 use crate::{
     KERNEL,
-    process::{ProcState, ipc},
+    ipc,
+    process::ProcState,
 };
 use serverlib::{abi::Message, blk::POLL};
 
@@ -43,7 +44,7 @@ pub fn service() {
         return;
     }
     if let Some(id) = kernel.blk_poll.outstanding() {
-        if let Some((result, _)) = ipc::kernel_read_reply(&mut kernel, pid, id) {
+        if let Some((result, _)) = ipc::transport::kernel_read_reply(&mut kernel, pid, id) {
             // Acknowledgement permits another poll even if DMA is still busy.
             kernel.blk_poll.acknowledge(id);
             if result != 0 {
@@ -60,7 +61,7 @@ pub fn service() {
             ..Message::default()
         };
         // Failure retains both pending work and its flush deadline.
-        if let Ok(Some(id)) = ipc::kernel_send(&mut kernel, destination, message, None) {
+        if let Ok(Some(id)) = ipc::transport::kernel_send(&mut kernel, destination, message, None) {
             kernel.blk_poll.sent(id);
         }
     }

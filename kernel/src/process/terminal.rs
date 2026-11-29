@@ -1,8 +1,9 @@
 use crate::process::poll::{self, POLLIN, POLLOUT, PollEvents};
 use crate::{
     errno::Errno,
+    ipc,
     kernel::Kernel,
-    process::{ProcState, Process, ipc, signals},
+    process::{ProcState, Process, signals},
 };
 use core::sync::atomic::{AtomicBool, Ordering};
 
@@ -49,7 +50,7 @@ fn authorize(kernel: &Kernel, proc: &Process) -> Result<(), Errno> {
 // Resolve session identity through an unfinished delivered application request.
 pub fn caller_session(kernel: &mut Kernel, proc: &Process, id: usize) -> Result<usize, Errno> {
     authorize(kernel, proc)?;
-    Ok(ipc::caller_session(kernel, proc, id)?.unwrap_or(0))
+    Ok(ipc::transport::caller_session(kernel, proc, id)?.unwrap_or(0))
 }
 
 // Preserve existing TIOCSPGRP checks without storing terminal policy in the kernel.

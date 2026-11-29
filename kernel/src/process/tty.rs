@@ -4,11 +4,13 @@ use spin::Once;
 use crate::{
     KERNEL,
     errno::Errno,
+    ipc,
     lock::IntMutex,
-    process::{Process, fd::FileOps, ipc, poll::PollEvents, terminal},
+    process::{Process, fd::FileOps, poll::PollEvents, terminal},
 };
 use serverlib::{
     abi::{Message, SYS_READ, SYS_WRITE},
+    error::Error,
     tty,
 };
 
@@ -49,7 +51,7 @@ fn call(
     ioctl: usize,
 ) -> Result<usize, Errno> {
     let pid = KERNEL.get().unwrap().lock().tty_pid.ok_or(Errno::ENXIO)?;
-    let raw = ipc::user_call(
+    let raw = ipc::transport::user_call(
         proc,
         pid,
         Message {
@@ -59,15 +61,15 @@ fn call(
         },
     )?;
     serverlib::error::decode(raw).map_err(|error| match error {
-        serverlib::Error::EPERM => Errno::EPERM,
-        serverlib::Error::ESRCH => Errno::ESRCH,
-        serverlib::Error::EINTR => Errno::EINTR,
-        serverlib::Error::EAGAIN => Errno::EAGAIN,
-        serverlib::Error::ENOMEM => Errno::ENOMEM,
-        serverlib::Error::EFAULT => Errno::EFAULT,
-        serverlib::Error::EINVAL => Errno::EINVAL,
-        serverlib::Error::ENOTTY => Errno::ENOTTY,
-        serverlib::Error::ENOSYS => Errno::ENOSYS,
+        Error::EPERM => Errno::EPERM,
+        Error::ESRCH => Errno::ESRCH,
+        Error::EINTR => Errno::EINTR,
+        Error::EAGAIN => Errno::EAGAIN,
+        Error::ENOMEM => Errno::ENOMEM,
+        Error::EFAULT => Errno::EFAULT,
+        Error::EINVAL => Errno::EINVAL,
+        Error::ENOTTY => Errno::ENOTTY,
+        Error::ENOSYS => Errno::ENOSYS,
         _ => Errno::EIO,
     })
 }

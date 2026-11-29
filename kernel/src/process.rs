@@ -1,16 +1,11 @@
 mod elf;
 pub mod fd;
-pub mod ipc;
 pub mod pipe;
 pub mod poll;
 pub mod signals;
 pub mod trap;
 pub(crate) mod tty;
 pub(crate) mod terminal;
-pub(crate) mod blk_dma;
-pub(crate) mod blk_boot;
-pub(crate) mod uart_poll;
-pub(crate) mod blk_poll;
 
 use alloc::{string::String, vec::Vec};
 use core::{
@@ -26,6 +21,7 @@ use crate::{
     allocator::FrameAllocator,
     csr::{SSTATUS_SPIE, SSTATUS_SPP},
     errno::Errno,
+    ipc,
     lock::IntMutex,
     log,
     process::trap::{
@@ -35,6 +31,7 @@ use crate::{
         usertrap,
     },
     read_csr,
+    servers::{blk_poll, uart_poll},
     virtmemory::{
         self, PAGESIZE, PTE_R, PTE_W, PTE_X, TRAMPOLINE, USER_STACK_PAGES, USER_STACK_TOP, Uvm,
         copy_out, copy_out_cont,
@@ -199,7 +196,7 @@ pub struct Process {
     pub blocked_signals: u64,
     pub signal_actions: [signals::SigAction; signals::SIGNAL_COUNT],
 
-    pub ipc: ipc::IpcState,
+    pub ipc: ipc::state::IpcState,
     pub(crate) fs_caller: usize,
 
     // Linux leaves slots after close, so a table entry becomes None while its
@@ -227,7 +224,7 @@ impl Process {
             pending_signals: 0,
             blocked_signals: 0,
             signal_actions: [signals::SigAction::default(); signals::SIGNAL_COUNT],
-            ipc: ipc::IpcState::default(),
+            ipc: ipc::state::IpcState::default(),
             fs_caller: 0,
             trapframe: Box::new_in(Trapframe::default(), &FRAME_ALLOCATOR),
             lock: IntMutex::new(()),
@@ -240,7 +237,7 @@ impl Process {
     pub fn free(&mut self) -> Result<(), ()> {
         assert_eq!(self.fs_caller, 0, "process freed inside filesystem scope");
         assert!(self.ipc.outbox.is_empty(), "process freed before IPC cleanup");
-        self.ipc = ipc::IpcState::default();
+        self.ipc = ipc::state::IpcState::default();
         self.pid = None;
         self.pgid = None;
         self.sid = None;
@@ -499,7 +496,7 @@ impl Process {
         // clean old ipc submissions
         if !self.ipc.outbox.is_empty() {
             let mut kernel = KERNEL.get().unwrap().lock();
-            ipc::cancel_outbox(&mut kernel, self);
+            ipc::transport::cancel_outbox(&mut kernel, self);
         }
         self.pagetable = pagetree;
         self.pagetable.heap_base = heap_base;
@@ -540,8 +537,8 @@ impl Process {
 
         {
             let mut kernel = KERNEL.get().unwrap().lock();
-            ipc::cancel_call(&mut kernel, self);
-            ipc::cancel_outbox(&mut kernel, self);
+            ipc::transport::cancel_call(&mut kernel, self);
+            ipc::transport::cancel_outbox(&mut kernel, self);
         }
 
         // Close before taking exit locks

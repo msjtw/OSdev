@@ -12,7 +12,7 @@ pub mod blk;
 mod errno;
 #[path = "../../src/drivers/block/ipc.rs"]
 mod client;
-#[path = "../../src/process/ipc/state.rs"]
+#[path = "../../src/ipc/state.rs"]
 mod ipc_state;
 #[path = "../../src/structures.rs"]
 mod structures;
@@ -49,7 +49,7 @@ fn client_allocation_failure_never_publishes_work_or_changes_output() {
     assert!(matches!(write, Err(errno::Errno::ENOMEM)));
     assert_eq!(output, [7; 512]);
     // No scripted IPC was installed: any publication above would panic.
-    process::ipc::expect(blk::READ_BLOCK, [0, 0, 512, 0, 0, 0],
+    ipc::expect(blk::READ_BLOCK, [0, 0, 512, 0, 0, 0],
         (512, Some(vec![9; 512]), 512));
     client.read(&mut process::Process, 0, &mut output).unwrap();
     assert_eq!(output, [9; 512]);
@@ -82,18 +82,28 @@ fn owned_requests_can_be_revoked_in_every_delivery_state() {
 
 mod process {
     pub struct Process;
-    pub mod ipc {
-        use crate::{abi::Message, errno::Errno};
-        use std::cell::RefCell;
-        type Reply = (usize, Option<Vec<u8>>, usize);
-        thread_local! {
-            static NEXT: RefCell<Option<(usize, [usize; 6], Reply)>> = const { RefCell::new(None) };
-        }
-        pub fn expect(operation: usize, args: [usize; 6], reply: Reply) {
-            NEXT.with(|next| *next.borrow_mut() = Some((operation, args, reply)));
-        }
-        pub fn kernel_call_owned(
-            _: &mut super::Process, pid: usize, message: Message, _: Option<Vec<u8>>,
+}
+
+mod ipc {
+    use crate::{abi::Message, errno::Errno, process::Process};
+    use std::cell::RefCell;
+
+    type Reply = (usize, Option<Vec<u8>>, usize);
+
+    thread_local! {
+        static NEXT: RefCell<Option<(usize, [usize; 6], Reply)>> = const { RefCell::new(None) };
+    }
+
+    pub fn expect(operation: usize, args: [usize; 6], reply: Reply) {
+        NEXT.with(|next| *next.borrow_mut() = Some((operation, args, reply)));
+    }
+
+    pub mod transport {
+        use super::{NEXT, Reply};
+        use crate::{abi::Message, errno::Errno, process::Process};
+
+        pub fn kernel_call(
+            _: &mut Process, pid: usize, message: Message, _: Option<Vec<u8>>,
         ) -> Result<Reply, Errno> {
             assert_eq!(pid, 19);
             NEXT.with(|next| {
@@ -107,7 +117,7 @@ mod process {
 }
 
 fn open(size: u32, count: u64) -> Result<client::Client> {
-    process::ipc::expect(blk::INFO, [0, 0, 16, 0, 0, 0],
+    ipc::expect(blk::INFO, [0, 0, 16, 0, 0, 0],
         (0, Some(blk::Geometry { block_size: size, block_count: count }.to_bytes().to_vec()), 16));
     client::Client::open(&mut process::Process, 19).map_err(|_| Error::EIO)
 }
@@ -118,7 +128,7 @@ fn geometry_and_short_info_are_rejected() {
     assert!(open(513, 10).is_err());
     assert!(open(512, 0).is_err());
     assert!(open(512, u64::MAX).is_err());
-    process::ipc::expect(blk::INFO, [0, 0, 16, 0, 0, 0],
+    ipc::expect(blk::INFO, [0, 0, 16, 0, 0, 0],
         (0, Some(blk::Geometry { block_size: 512, block_count: 10 }.to_bytes().to_vec()), 8));
     assert!(client::Client::open(&mut process::Process, 19).is_err());
 }
@@ -128,11 +138,11 @@ fn high_indices_and_short_reads_preserve_output() {
     let client = open(512, (1u64 << 32) + 10).unwrap();
     assert_eq!(client.geometry().block_size, 512);
     let mut output = [7; 512];
-    process::ipc::expect(blk::READ_BLOCK, [3, 0, 512, 1, 0, 0],
+    ipc::expect(blk::READ_BLOCK, [3, 0, 512, 1, 0, 0],
         (512, Some(vec![9; 512]), 511));
     assert!(client.read(&mut process::Process, (1u64 << 32) + 3, &mut output).is_err());
     assert_eq!(output, [7; 512]);
-    process::ipc::expect(blk::READ_BLOCK, [3, 0, 512, 1, 0, 0],
+    ipc::expect(blk::READ_BLOCK, [3, 0, 512, 1, 0, 0],
         (512, Some(vec![9; 512]), 512));
     client.read(&mut process::Process, (1u64 << 32) + 3, &mut output).unwrap();
     assert_eq!(output, [9; 512]);
@@ -143,16 +153,16 @@ fn high_indices_and_short_reads_preserve_output() {
 #[test]
 fn write_flush_results_and_server_errors() {
     let client = open(512, 10).unwrap();
-    process::ipc::expect(blk::WRITE_BLOCK, [2, 0, 512, 0, 0, 0],
+    ipc::expect(blk::WRITE_BLOCK, [2, 0, 512, 0, 0, 0],
         (512, Some(vec![0; 512]), 0));
     client.write(&mut process::Process, 2, &[1; 512]).unwrap();
-    process::ipc::expect(blk::WRITE_BLOCK, [2, 0, 512, 0, 0, 0],
+    ipc::expect(blk::WRITE_BLOCK, [2, 0, 512, 0, 0, 0],
         (511, Some(vec![0; 512]), 0));
     assert!(client.write(&mut process::Process, 2, &[1; 512]).is_err());
-    process::ipc::expect(blk::FLUSH, [0; 6], (0, None, 0));
+    ipc::expect(blk::FLUSH, [0; 6], (0, None, 0));
     client.flush(&mut process::Process).unwrap();
-    process::ipc::expect(blk::FLUSH, [0; 6], (Error::EFAULT.into_raw(), None, 0));
+    ipc::expect(blk::FLUSH, [0; 6], (Error::EFAULT.into_raw(), None, 0));
     assert!(matches!(client.flush(&mut process::Process), Err(errno::Errno::EFAULT)));
-    process::ipc::expect(blk::FLUSH, [0; 6], (0, Some(vec![]), 0));
+    ipc::expect(blk::FLUSH, [0; 6], (0, Some(vec![]), 0));
     assert!(client.flush(&mut process::Process).is_err());
 }

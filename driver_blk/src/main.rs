@@ -6,7 +6,7 @@ use blk_driver::{
     virtio::transport::Mmio,
     virtio_blk::VirtioBlk,
 };
-use serverlib::{Args, Error, ipc, runtime, syscall};
+use serverlib::{error::Error, ipc::{self, transport}, runtime::{self, Args}, syscall};
 serverlib::entry!(run);
 fn run(args: Args) -> ! {
     if args.len() != 5 {
@@ -37,17 +37,17 @@ fn run(args: Args) -> ! {
         .unwrap_or_else(|_| syscall::exit(runtime::EXIT_FAILURE));
     let mut service = Service::new(device).unwrap_or_else(|_| syscall::exit(runtime::EXIT_FAILURE));
     loop {
-        let request = match ipc::receive() {
+        let request = match transport::receive() {
             Ok(request) => request,
             Err(Error::EINTR) => continue,
             Err(_) => syscall::exit(runtime::EXIT_FAILURE),
         };
-        if let Err(error) = service.accept(request, ipc::read_payload, ipc::reply) {
-            if finish(&mut ipc::reply, request.id, Err(error), None).is_err() {
+        if let Err(error) = service.accept(request, transport::read_payload, transport::reply) {
+            if finish(&mut transport::reply, request.id, Err(error), None).is_err() {
                 syscall::exit(runtime::EXIT_FAILURE);
             }
         }
-        if service.progress(ipc::reply).is_err() {
+        if service.progress(transport::reply).is_err() {
             syscall::exit(runtime::EXIT_FAILURE);
         }
     }

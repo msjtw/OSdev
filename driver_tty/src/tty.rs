@@ -1,6 +1,6 @@
 use alloc::collections::VecDeque;
 use serverlib::{
-    Error, Result,
+    error::{Error, Result},
     tty::{ECHO, ICANON, ICRNL, ISIG, Termios, VINTR},
 };
 

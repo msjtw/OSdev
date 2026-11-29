@@ -3,7 +3,7 @@ use crate::{
     tty::Tty,
     uart::{InputEffects, UartTransfers},
 };
-use serverlib::Result;
+use serverlib::error::Result;
 
 /// Retry retained input after reads free space, stopping only when local progress settles.
 pub fn input(

@@ -1,7 +1,7 @@
 .section .text.entry,"ax",@progbits
 .global _start
 _start:
-    la gp, __global_pointer$
+    la gp, __server_global_pointer
 1:  j 1b
 
 .section .rodata,"a",@progbits

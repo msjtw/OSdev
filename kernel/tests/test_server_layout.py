@@ -56,25 +56,20 @@ def elf_layout(binary):
     return data, entry, segments, symbols
 
 
-@pytest.mark.parametrize("load_address", [0x10000, 0x20000])
-def test_fixed_heap_is_writable_noload_memory(link_server, load_address):
+def test_fixed_heap_is_writable_noload_memory(link_server):
     layouts = []
     for size in (4096, 262144):
-        definitions = [f"SERVER_HEAP_SIZE={size}"]
-        if load_address != 0x10000:
-            definitions.append(f"SERVER_LOAD_ADDRESS={load_address}")
-        result, binary = link_server(*definitions)
+        result, binary = link_server(f"SERVER_HEAP_SIZE={size}")
         assert result.returncode == 0, result.stderr
         data, entry, segments, symbols = elf_layout(binary)
-        assert entry == symbols["_start"] == load_address
-        assert symbols["__server_image_start"] == load_address
+        assert entry == symbols["_start"] == 0x10000
         start, end = symbols["__server_heap_start"], symbols["__server_heap_end"]
         assert start % 4096 == end % 4096 == 0
         assert end - start == size
         assert symbols["__server_image_end"] == end
         assert symbols["__server_bss_end"] - symbols["__server_bss_start"] == 32
         assert symbols["__server_bss_end"] <= start
-        assert "__global_pointer$" in symbols
+        assert "__server_global_pointer" in symbols
         loads = [p for p in segments if p[0] == 1]
         assert [p[6] for p in loads] == [5, 4, 6]  # RX, R, RW
         writable = loads[-1]
@@ -89,8 +84,6 @@ def test_fixed_heap_is_writable_noload_memory(link_server, load_address):
     ([], "symbol not found: SERVER_HEAP_SIZE"),
     (["SERVER_HEAP_SIZE=0"], "SERVER_HEAP_SIZE must be nonzero"),
     (["SERVER_HEAP_SIZE=4097"], "SERVER_HEAP_SIZE must be page-aligned"),
-    (["SERVER_HEAP_SIZE=4096", "SERVER_LOAD_ADDRESS=65537"],
-     "server load address must be page-aligned"),
 ])
 def test_invalid_server_layout_is_rejected(link_server, definitions, diagnostic):
     result, _ = link_server(*definitions)

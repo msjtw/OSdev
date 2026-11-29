@@ -12,7 +12,7 @@ use crate::{
 };
 
 use super::{
-    abi::{CUSTOM_BIT, KERNEL_SENDER_ID, Message},
+    abi::{CUSTOM_OPERATION_BIT, KERNEL_SENDER_ID, Message},
     state::{CurrentReq, Request, RequestState, next_request_id},
 };
 
@@ -25,7 +25,7 @@ fn find_process(table: &mut [Process], pid: usize) -> Option<&mut Process> {
 
 // Identify the stable sleep channel used for this process's IPC events.
 fn channel(proc: &Process) -> usize {
-    &proc.ipc as *const super::IpcState as usize
+    &proc.ipc as *const super::state::IpcState as usize
 }
 
 // Enqueue a kernel-originated request, consuming its payload even on failure.
@@ -33,17 +33,7 @@ pub fn kernel_send(
     kernel: &mut Kernel,
     destination: usize,
     message: Message,
-    mut data: Option<Vec<u8>>,
-) -> Result<Option<usize>, Errno> {
-    kernel_send_retained(kernel, destination, message, &mut data)
-}
-
-// Enqueue kernel work while retaining its payload if the destination is absent or enqueue fails.
-pub fn kernel_send_retained(
-    kernel: &mut Kernel,
-    destination: usize,
-    message: Message,
-    data: &mut Option<Vec<u8>>,
+    data: Option<Vec<u8>>,
 ) -> Result<Option<usize>, Errno> {
     let Kernel {
         process_table,
@@ -57,23 +47,13 @@ pub fn kernel_send_retained(
     let id = server
         .ipc
         .inbox
-        .push_retained(ipc_req_id, KERNEL_SENDER_ID, message, data)?;
+        .push(ipc_req_id, KERNEL_SENDER_ID, message, data)?;
     server.wakeup_on(Some(channel(server)));
     Ok(Some(id))
 }
 
 // Perform an interruptible kernel-originated call with an owned payload buffer.
-// Like user_call, returns the server's raw result word without interpreting it.
 pub fn kernel_call(
-    proc: &mut Process,
-    destination: usize,
-    message: Message,
-    data: Option<Vec<u8>>,
-) -> Result<usize, Errno> {
-    kernel_call_owned(proc, destination, message, data).map(|reply| reply.0)
-}
-
-pub fn kernel_call_owned(
     proc: &mut Process,
     destination: usize,
     message: Message,
@@ -365,7 +345,7 @@ pub fn serv_read_payload(
 ) -> Result<usize, Errno> {
     let mut kernel = KERNEL.get().unwrap().lock();
     let message = current_request(&mut kernel, proc, id)?.message;
-    if message.operation != SYS_WRITE && message.operation & CUSTOM_BIT == 0 {
+    if message.operation != SYS_WRITE && message.operation & CUSTOM_OPERATION_BIT == 0 {
         return Err(Errno::EINVAL);
     }
     let source = payload_range(message, offset, length)?;
@@ -420,7 +400,7 @@ pub fn serv_reply(
     };
     if length != 0 {
         if (result as isize) < 0
-            || (message.operation != SYS_READ && message.operation & CUSTOM_BIT == 0)
+            || (message.operation != SYS_READ && message.operation & CUSTOM_OPERATION_BIT == 0)
         {
             return Err(Errno::EINVAL);
         }

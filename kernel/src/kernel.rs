@@ -4,6 +4,8 @@ use alloc::{boxed::Box, vec::Vec};
 
 use crate::{
     FRAME_ALLOCATOR, KSTACK,
+    ipc,
+    servers,
     structures::Counter,
     process::{
         Context, KERNEL_STACK_PAGES, ProcState, Process, forkret,
@@ -55,9 +57,9 @@ impl Cpu {
 #[derive(Default)]
 pub struct Kernel {
     pub tty_pid: Option<usize>,
-    pub uart_poll: crate::process::uart_poll::state::PollState,
+    pub uart_poll: servers::uart_poll::state::PollState,
     // Configured with BLK's actual boot-allocated PID.
-    pub blk_poll: crate::process::blk_poll::state::PollState,
+    pub blk_poll: servers::blk_poll::state::PollState,
     pub kvm: Option<virtmemory::Kvm>,
     pub process_table: Vec<Process>,
     pub ipc_req_id: Counter,
@@ -87,7 +89,7 @@ impl Kernel {
         for p in &mut self.process_table {
             if p.state == ProcState::Unused {
                 let pid = self.pid.next()?;
-                p.ipc = crate::process::ipc::IpcState::default();
+                p.ipc = ipc::state::IpcState::default();
                 p.pid = Some(pid);
                 p.pgid = p.pid;
                 p.state = ProcState::Used;

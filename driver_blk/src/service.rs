@@ -1,6 +1,6 @@
 use crate::cache::{Cache, Device};
 use alloc::{collections::VecDeque, vec::Vec};
-use serverlib::{Error, Result, abi::KERNEL_SENDER_ID, blk, ipc::Request};
+use serverlib::{abi::KERNEL_SENDER_ID, blk, error::{Error, Result}, ipc::Request};
 
 pub struct Service<D: Device> {
     cache: Cache<D>,

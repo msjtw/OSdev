@@ -1,8 +1,8 @@
 use crate::{authorize, drain, uart::Uart};
 use alloc::{collections::VecDeque, vec::Vec};
 use serverlib::{
-    Error, Result,
     abi::{KERNEL_SENDER_ID, SYS_READ, SYS_WRITE},
+    error::{Error, Result},
     ipc::Request,
     uart::POLL,
 };

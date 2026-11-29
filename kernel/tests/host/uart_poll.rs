@@ -4,7 +4,7 @@ extern crate alloc;
 mod abi;
 #[path = "../../src/errno.rs"]
 mod errno;
-#[path = "../../src/process/ipc/state.rs"]
+#[path = "../../src/ipc/state.rs"]
 mod ipc;
 use std::{
     alloc::{GlobalAlloc, Layout, System},
@@ -27,7 +27,7 @@ unsafe impl GlobalAlloc for Allocator {
 }
 #[global_allocator]
 static ALLOCATOR: Allocator = Allocator;
-#[path = "../../src/process/uart_poll/state.rs"]
+#[path = "../../src/servers/uart_poll/state.rs"]
 mod poll;
 #[path = "../../src/structures.rs"]
 mod structures;

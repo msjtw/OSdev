@@ -129,26 +129,15 @@ impl Inbox {
         message: Message,
         mut data: Option<Vec<u8>>,
     ) -> Result<usize, Errno> {
-        self.push_retained(ids, sender, message, &mut data)
-    }
-
-    // Enqueue a stamped request, transferring owned bytes only on success.
-    pub fn push_retained(
-        &mut self,
-        ids: &mut Counter,
-        sender: usize,
-        message: Message,
-        data: &mut Option<Vec<u8>>,
-    ) -> Result<usize, Errno> {
         if data.is_some() && sender != KERNEL_SENDER_ID {
             return Err(Errno::EINVAL);
         }
         let id = next_request_id(ids)?;
-        self.push_with_id(id, sender, message, data)?;
+        self.push_with_id(id, sender, message, &mut data)?;
         Ok(id)
     }
 
-    // Enqueue with an allocated ID, transferring owned bytes only on success.
+    // Enqueue with an allocated ID.
     pub fn push_with_id(
         &mut self,
         id: usize,

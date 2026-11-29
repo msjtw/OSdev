@@ -4,8 +4,8 @@ extern crate alloc;
 
 use alloc::vec::Vec;
 use serverlib::{
-    Error, Result,
     abi::{KERNEL_SENDER_ID, Message},
+    error::{Error, Result},
 };
 
 pub mod service;

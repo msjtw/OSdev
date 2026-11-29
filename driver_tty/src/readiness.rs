@@ -1,5 +1,5 @@
 use crate::tty::Tty;
-use serverlib::{Result, tty::POLLIN};
+use serverlib::{error::Result, tty::POLLIN};
 
 #[derive(Default)]
 pub struct ReadinessPublisher {

@@ -1,7 +1,11 @@
 //! Block IPC client. Call only from scheduled, lock-safe process context.
+use crate::{
+    errno::Errno,
+    ipc,
+    process::Process,
+};
 use alloc::vec::Vec;
-use crate::{errno::Errno, process::{Process, ipc}};
-use serverlib::{abi::Message, blk, Error};
+use serverlib::{abi::Message, blk, error::Error};
 
 pub struct Client {
     pid: usize,
@@ -32,44 +36,65 @@ fn decode(raw: usize) -> Result<usize, Errno> {
 
 impl Client {
     pub fn open(proc: &mut Process, pid: usize) -> Result<Self, Errno> {
-        let (raw, data, copied) = ipc::kernel_call_owned(proc, pid, Message {
-            operation: blk::INFO,
-            args: [0, 0, blk::Geometry::SIZE, 0, 0, 0],
-            ..Message::default()
-        }, Some(buffer(blk::Geometry::SIZE)?))?;
+        let (raw, data, copied) = ipc::transport::kernel_call(
+            proc,
+            pid,
+            Message {
+                operation: blk::INFO,
+                args: [0, 0, blk::Geometry::SIZE, 0, 0, 0],
+                ..Message::default()
+            },
+            Some(buffer(blk::Geometry::SIZE)?),
+        )?;
         if decode(raw)? != 0 || copied != blk::Geometry::SIZE {
             return Err(Errno::EIO);
         }
         let data = data.ok_or(Errno::EIO)?;
         let geometry = blk::Geometry::from_bytes(&data).map_err(|_| Errno::EIO)?;
-        if geometry.block_size < 512 || !geometry.block_size.is_power_of_two()
+        if geometry.block_size < 512
+            || !geometry.block_size.is_power_of_two()
             || geometry.block_count == 0
             || usize::try_from(geometry.block_size).is_err()
         {
             return Err(Errno::EIO);
         }
-        geometry.block_count.checked_mul(u64::from(geometry.block_size))
+        geometry
+            .block_count
+            .checked_mul(u64::from(geometry.block_size))
             .ok_or(Errno::EOVERFLOW)?;
         Ok(Self { pid, geometry })
     }
 
-    pub fn geometry(&self) -> blk::Geometry { self.geometry }
+    pub fn geometry(&self) -> blk::Geometry {
+        self.geometry
+    }
 
     fn request(&self, index: u64, size: usize, operation: usize) -> Result<Message, Errno> {
         if size != self.geometry.block_size as usize || index >= self.geometry.block_count {
             return Err(Errno::EINVAL);
         }
-        index.checked_mul(u64::from(self.geometry.block_size)).ok_or(Errno::EOVERFLOW)?;
+        index
+            .checked_mul(u64::from(self.geometry.block_size))
+            .ok_or(Errno::EOVERFLOW)?;
         let (low, high) = blk::index_words(index);
-        Ok(Message { operation, args: [low, 0, size, high, 0, 0], ..Message::default() })
+        Ok(Message {
+            operation,
+            args: [low, 0, size, high, 0, 0],
+            ..Message::default()
+        })
     }
 
     pub fn read(&self, proc: &mut Process, index: u64, output: &mut [u8]) -> Result<(), Errno> {
         let message = self.request(index, output.len(), blk::READ_BLOCK)?;
-        let (raw, data, copied) = ipc::kernel_call_owned(proc, self.pid, message, Some(buffer(output.len())?))?;
-        if decode(raw)? != output.len() || copied != output.len() { return Err(Errno::EIO); }
+        let (raw, data, copied) =
+            ipc::transport::kernel_call(proc, self.pid, message, Some(buffer(output.len())?))?;
+        if decode(raw)? != output.len() || copied != output.len() {
+            return Err(Errno::EIO);
+        }
         let data = data.ok_or(Errno::EIO)?;
-        if data.len() != output.len() { return Err(Errno::EIO); }
+        if data.len() != output.len() {
+            return Err(Errno::EIO);
+        }
         output.copy_from_slice(&data);
         Ok(())
     }
@@ -79,15 +104,26 @@ impl Client {
         let message = self.request(index, input.len(), blk::WRITE_BLOCK)?;
         let mut data = buffer(input.len())?;
         data.copy_from_slice(input);
-        let (raw, _, copied) = ipc::kernel_call_owned(proc, self.pid, message, Some(data))?;
-        if decode(raw)? != input.len() || copied != 0 { return Err(Errno::EIO); }
+        let (raw, _, copied) = ipc::transport::kernel_call(proc, self.pid, message, Some(data))?;
+        if decode(raw)? != input.len() || copied != 0 {
+            return Err(Errno::EIO);
+        }
         Ok(())
     }
 
     pub fn flush(&self, proc: &mut Process) -> Result<(), Errno> {
-        let (raw, data, copied) = ipc::kernel_call_owned(proc, self.pid,
-            Message { operation: blk::FLUSH, ..Message::default() }, None)?;
-        if decode(raw)? != 0 || copied != 0 || data.is_some() { return Err(Errno::EIO); }
+        let (raw, data, copied) = ipc::transport::kernel_call(
+            proc,
+            self.pid,
+            Message {
+                operation: blk::FLUSH,
+                ..Message::default()
+            },
+            None,
+        )?;
+        if decode(raw)? != 0 || copied != 0 || data.is_some() {
+            return Err(Errno::EIO);
+        }
         Ok(())
     }
 }
