@@ -6,8 +6,8 @@ use crate::{
         Process,
         fd::FileOps,
         poll::{POLLIN, POLLOUT, PollEvents},
-        tty::TTY,
     },
+    servers::tty::TTY,
     virtmemory::{copy_in_cont, copy_out_cont},
 };
 

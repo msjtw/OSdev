@@ -263,10 +263,10 @@ unsafe fn timer(proc: Option<&mut Process>) {
             |phase| Some((phase + 1) % 100),
         ).unwrap();
         if phase == 0 {
-            crate::servers::uart_poll::request_poll();
+            crate::servers::uart::request_poll();
         }
         // Only marks atomic state; IPC delivery runs in scheduler context.
-        crate::servers::blk_poll::request_poll_due(phase == 0);
+        crate::servers::blk::poll::request_poll_due(phase == 0);
 
         // wakeup timer sleeping processes
         {

@@ -7,7 +7,7 @@ mod abi;
 mod errno;
 #[path = "../../src/ipc/state.rs"]
 mod ipc;
-#[path = "../../src/servers/blk_poll/state.rs"]
+#[path = "../../src/servers/blk/poll/state.rs"]
 mod poll;
 #[path = "../../src/structures.rs"]
 mod structures;

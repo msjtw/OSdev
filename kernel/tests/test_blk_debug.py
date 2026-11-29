@@ -173,7 +173,7 @@ def find_field(value, name, depth=0):
                 pass
     raise LookupError(name)
 gdb.execute("set language c")
-reservation = gdb.parse_and_eval("'main::servers::blk_dma::RESERVED'")
+reservation = gdb.parse_and_eval("'main::servers::blk::dma::RESERVED'")
 client = gdb.parse_and_eval("'main::fs::CLIENT'")
 gdb.execute("set language auto")
 workspace = int(find_field(reservation, "physical_base"))

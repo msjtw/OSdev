@@ -57,9 +57,9 @@ impl Cpu {
 #[derive(Default)]
 pub struct Kernel {
     pub tty_pid: Option<usize>,
-    pub uart_poll: servers::uart_poll::state::PollState,
+    pub uart_poll: servers::uart::state::PollState,
     // Configured with BLK's actual boot-allocated PID.
-    pub blk_poll: servers::blk_poll::state::PollState,
+    pub blk_poll: servers::blk::poll::state::PollState,
     pub kvm: Option<virtmemory::Kvm>,
     pub process_table: Vec<Process>,
     pub ipc_req_id: Counter,

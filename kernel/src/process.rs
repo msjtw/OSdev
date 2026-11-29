@@ -4,7 +4,6 @@ pub mod pipe;
 pub mod poll;
 pub mod signals;
 pub mod trap;
-pub(crate) mod tty;
 pub(crate) mod terminal;
 
 use alloc::{string::String, vec::Vec};
@@ -31,7 +30,7 @@ use crate::{
         usertrap,
     },
     read_csr,
-    servers::{blk_poll, uart_poll},
+    servers::{blk::poll as blk_poll, tty, uart},
     virtmemory::{
         self, PAGESIZE, PTE_R, PTE_W, PTE_X, TRAMPOLINE, USER_STACK_PAGES, USER_STACK_TOP, Uvm,
         copy_out, copy_out_cont,
@@ -715,7 +714,7 @@ pub fn scheduler() -> ! {
         unsafe {
             interrupt_on();
         }
-        uart_poll::service();
+        uart::service();
         blk_poll::service();
         unsafe {
             interrupt_off();

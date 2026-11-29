@@ -24,10 +24,10 @@ use spin::Once;
 
 use core::arch::global_asm;
 use core::panic::PanicInfo;
-use core::ptr::{read_volatile, write_volatile};
+use core::ptr::write_volatile;
 
 use crate::kernel::{Cpu, Kernel};
-use crate::servers::blk_dma::Reservation;
+use crate::servers::blk::{self, dma::Reservation};
 use crate::process::trap::init_trap;
 use crate::process::trap::trampoline::{userret, uservec};
 use crate::virtmemory::{PAGESIZE, PTE_R, PTE_U, PTE_W, RAMEND, UART};
@@ -68,26 +68,11 @@ global_asm!(
 // FIX: Stack guard pages don't work,
 // stack-overflow causes infinite trapping.
 
-fn select_blk_mmio() -> Result<usize, ()> {
-    for base in (0x1000_1000usize..=0x1000_8000).step_by(PAGESIZE) {
-        // Identity reads are the kernel's only device access.
-        let magic = unsafe { read_volatile(base as *const u32) };
-        let id = unsafe { read_volatile((base + 8) as *const u32) };
-        if magic == 0x7472_6976 && id == 2 {
-            return Ok(base);
-        }
-    }
-    Err(())
-}
-
 #[unsafe(no_mangle)]
 pub extern "C" fn main() -> ! {
     // NOTE: without this they are optimized away
     let _ = uservec as *const () as usize;
     let _ = userret as *const () as usize;
-
-    // TODO: How to implement memory so all accesses don't have to be unsafe.
-    //       Can I map a slice [u8] over whole available ram?
 
     // Init physical memory allocator.
     unsafe {
@@ -123,8 +108,8 @@ pub extern "C" fn main() -> ! {
         init.fds = process::initial_tty_fds();
         init.sid = init.pid;
         init.pgid = init.pid;
-        process::tty::TTY::set_controlling_session(init.sid.unwrap());
-        init.context.ra = init_start as *const () as usize;
+        servers::tty::TTY::set_controlling_session(init.sid.unwrap());
+        init.context.ra = init_bootstrap as *const () as usize;
         init.state = process::ProcState::Runnable;
         let terminal_sid = init.sid.unwrap();
         let foreground_pgid = init.pgid.unwrap();
@@ -181,7 +166,7 @@ pub extern "C" fn main() -> ! {
         .expect("failed to exec tty");
 
         // BLK server
-        let mmio = select_blk_mmio().expect("failed to find BLK MMIO device");
+        let mmio = blk::select_mmio().expect("failed to find BLK MMIO device");
         let reservation = Reservation::reserve().expect("failed to reserve BLK DMA workspace");
         let blk_args = [
             format!("{mmio:#x}"),
@@ -229,8 +214,9 @@ pub extern "C" fn main() -> ! {
     process::scheduler();
 }
 
-/// First scheduled entry for PID 1; never runs on the boot stack.
-fn init_start() -> ! {
+// NOTE: BLK is a userspace server, so root filesystem I/O must run from a scheduled process.
+// PID 1 mounts the root filesystem through BLK, then execs BusyBox.
+fn init_bootstrap() -> ! {
     let proc = unsafe { &mut *CPU.current };
     assert_eq!(proc.pid, Some(process::INIT_PID));
     unsafe {
