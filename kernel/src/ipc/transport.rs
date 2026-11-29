@@ -1,4 +1,5 @@
 use alloc::vec::Vec;
+use serverlib::abi::{CUSTOM_OPERATION_BIT, KERNEL_SENDER_ID, Message};
 
 use crate::{
     KERNEL,
@@ -11,10 +12,7 @@ use crate::{
     virtmemory::{copy_between, copy_in_cont, copy_in_slice, copy_out, copy_out_cont},
 };
 
-use super::{
-    abi::{CUSTOM_OPERATION_BIT, KERNEL_SENDER_ID, Message},
-    state::{CurrentReq, Request, RequestState, next_request_id},
-};
+use super::state::{CurrentReq, Request, RequestState, next_request_id};
 
 // Find a process by PID, excluding unused slots and zombies.
 fn find_process(table: &mut [Process], pid: usize) -> Option<&mut Process> {
@@ -271,11 +269,11 @@ pub fn serv_receive(proc: &mut Process, message_out: usize) -> Result<usize, Err
         if let Some((id, message)) = proc
             .ipc
             .inbox
-            .peek()
+            .get_pending_request()
             .map(|request| (request.id, request.message))
         {
             copy_out(&mut proc.pagetable, message_out, message).map_err(|_| Errno::EFAULT)?;
-            proc.ipc.inbox.receive();
+            proc.ipc.inbox.mark_request_delivered();
             return Ok(id);
         }
 
@@ -313,9 +311,9 @@ pub fn serv_receive_event(proc: &mut Process, event_out: usize) -> Result<(), Er
         if signals::has_interrupting_pending(proc) {
             return Err(Errno::EINTR);
         }
-        if let Some(event) = proc.ipc.peek_event() {
+        if let Some(event) = proc.ipc.get_pending_event() {
             copy_out(&mut proc.pagetable, event_out, event).map_err(|_| Errno::EFAULT)?;
-            proc.ipc.consume_event(event);
+            proc.ipc.mark_event_delivered(event);
             return Ok(());
         }
         unsafe { proc.lock.lock_manual() };

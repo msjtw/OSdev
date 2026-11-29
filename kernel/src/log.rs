@@ -94,7 +94,7 @@ macro_rules! log {
     ($($arg:tt)*) => {
         {
             use core::fmt::Write;
-            let mut formatter = $crate::drivers::uart::StackFormatter::new();
+            let mut formatter = $crate::drivers::StackFormatter::new();
             let _ = core::write!(formatter, $($arg)*);
             formatter.flush();
         }

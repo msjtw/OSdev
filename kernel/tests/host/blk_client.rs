@@ -10,7 +10,7 @@ pub use error::{Error, Result};
 pub mod blk;
 #[path = "../../src/errno.rs"]
 mod errno;
-#[path = "../../src/drivers/block/ipc.rs"]
+#[path = "../../src/servers/blk/client.rs"]
 mod client;
 #[path = "../../src/ipc/state.rs"]
 mod ipc_state;

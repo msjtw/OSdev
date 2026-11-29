@@ -1,7 +1,8 @@
 //! External tests of the production coalescing state and IPC inbox storage.
 extern crate alloc;
+extern crate self as serverlib;
 #[path = "../../../serverlib/src/abi.rs"]
-mod abi;
+pub mod abi;
 #[path = "../../src/errno.rs"]
 mod errno;
 #[path = "../../src/ipc/state.rs"]
@@ -27,7 +28,7 @@ unsafe impl GlobalAlloc for Allocator {
 }
 #[global_allocator]
 static ALLOCATOR: Allocator = Allocator;
-#[path = "../../src/servers/uart_poll/state.rs"]
+#[path = "../../src/servers/uart/state.rs"]
 mod poll;
 #[path = "../../src/structures.rs"]
 mod structures;
@@ -83,7 +84,7 @@ fn collecting_acknowledgements_does_not_accumulate_completed_inbox_entries() {
             .push(&mut ids, 0, abi::Message::default(), None)
             .unwrap();
         poll.sent(id);
-        assert_eq!(inbox.receive(), Some(id));
+        assert_eq!(inbox.mark_request_delivered(), Some(id));
         let request = inbox.get_mut(id).unwrap();
         request.state = ipc::RequestState::Completed;
         request.result = Some(0);
@@ -107,7 +108,7 @@ fn inbox_allocation_failure_can_retry_without_another_tick() {
     FAIL.with(|flag| flag.set(false));
     assert!(matches!(result, Err(errno::Errno::ENOMEM)));
     assert_eq!(poll.ready(), Some(7));
-    assert!(inbox.peek().is_none());
+    assert!(inbox.get_pending_request().is_none());
     let id = inbox
         .push(&mut ids, 0, abi::Message::default(), None)
         .unwrap();

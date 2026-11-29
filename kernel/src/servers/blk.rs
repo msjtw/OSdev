@@ -1,3 +1,4 @@
+pub(crate) mod client;
 pub(crate) mod dma;
 pub(crate) mod poll;
 

@@ -1,8 +1,7 @@
 use alloc::{collections::VecDeque, vec::Vec};
+use serverlib::abi::{IPC_EVENT_COMPLETION, IPC_EVENT_REQUEST, IpcEvent, KERNEL_SENDER_ID, Message};
 
 use crate::{errno::Errno, structures::Counter};
-
-use super::abi::{IPC_EVENT_COMPLETION, IPC_EVENT_REQUEST, IpcEvent, KERNEL_SENDER_ID, Message};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RequestState {
@@ -37,9 +36,9 @@ struct OutgoingRequest {
 #[derive(Debug, Default)]
 pub struct IpcState {
     pub inbox: Inbox,
+    pub outbox: Outbox,
     pub pending_call: Option<CurrentReq>,
     pub call_result: Option<usize>,
-    pub outbox: Outbox,
     completion_next: bool,
 }
 
@@ -73,6 +72,7 @@ impl IpcState {
         self.call_result = None;
         true
     }
+
     // Check whether a blocking call or outbox entry still permits payload access.
     pub fn outgoing_active(&self, current: CurrentReq) -> bool {
         (self.pending_call == Some(current) && self.call_result.is_none())
@@ -91,8 +91,8 @@ impl IpcState {
     }
 
     // Select a ready event without consuming it, alternating kinds when both are ready.
-    pub fn peek_event(&self) -> Option<IpcEvent> {
-        let request = self.inbox.peek().map(|request| IpcEvent {
+    pub fn get_pending_event(&self) -> Option<IpcEvent> {
+        let request = self.inbox.get_pending_request().map(|request| IpcEvent {
             kind: IPC_EVENT_REQUEST,
             id: request.id,
             result: 0,
@@ -107,7 +107,7 @@ impl IpcState {
     }
 
     // Commit delivery only after the selected event has been copied to userspace.
-    pub fn consume_event(&mut self, event: IpcEvent) {
+    pub fn mark_event_delivered(&mut self, event: IpcEvent) {
         if event.kind == IPC_EVENT_REQUEST {
             if let Some(request) = self.inbox.get_mut(event.id) {
                 request.state = RequestState::Delivered;
@@ -166,14 +166,14 @@ impl Inbox {
     }
 
     // Borrow the oldest queued request without marking it delivered.
-    pub fn peek(&self) -> Option<&Request> {
+    pub fn get_pending_request(&self) -> Option<&Request> {
         self.requests
             .iter()
             .find(|request| request.state == RequestState::Queued)
     }
 
     // Mark the oldest queued request delivered and return its ID.
-    pub fn receive(&mut self) -> Option<usize> {
+    pub fn mark_request_delivered(&mut self) -> Option<usize> {
         let request = self
             .requests
             .iter_mut()

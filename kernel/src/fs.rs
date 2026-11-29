@@ -5,7 +5,7 @@ use ext4_rs::{BLOCK_SIZE, BlockDevice as Ext4BlockDevice, Ext4};
 use spin::Once;
 
 use crate::{
-    drivers::block::ipc::Client,
+    servers::blk::client::Client,
     process::Process,
     log,
 };

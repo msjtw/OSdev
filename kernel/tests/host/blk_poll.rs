@@ -1,8 +1,9 @@
 //! External tests of production timer/poll state and actual IPC inbox storage.
 extern crate alloc;
+extern crate self as serverlib;
 
 #[path = "../../../serverlib/src/abi.rs"]
-mod abi;
+pub mod abi;
 #[path = "../../src/errno.rs"]
 mod errno;
 #[path = "../../src/ipc/state.rs"]
@@ -11,7 +12,7 @@ mod ipc;
 mod poll;
 #[path = "../../src/structures.rs"]
 mod structures;
-#[path = "../../src/servers/uart_poll/state.rs"]
+#[path = "../../src/servers/uart/state.rs"]
 mod uart;
 
 use std::{
@@ -162,7 +163,7 @@ fn inbox_allocation_failure_retries_with_due_without_another_tick() {
     assert!(matches!(result, Err(errno::Errno::ENOMEM)));
     assert_eq!(poll.outstanding(), None);
     assert_eq!(poll.ready(), Some((19, true)));
-    assert!(inbox.peek().is_none());
+    assert!(inbox.get_pending_request().is_none());
     poll.tick(false);
     assert_eq!(poll.ready(), Some((19, true)));
     let id = inbox
@@ -195,7 +196,7 @@ fn collecting_acknowledgements_does_not_accumulate_inbox_entries() {
             )
             .unwrap();
         poll.sent(id);
-        assert_eq!(inbox.receive(), Some(id));
+        assert_eq!(inbox.mark_request_delivered(), Some(id));
         let request = inbox.get_mut(id).unwrap();
         request.state = ipc::RequestState::Completed;
         request.result = Some(0);
@@ -203,7 +204,7 @@ fn collecting_acknowledgements_does_not_accumulate_inbox_entries() {
         assert_eq!(reply.result, Some(0));
         poll.acknowledge(id);
         assert!(inbox.get(id).is_none());
-        assert!(inbox.peek().is_none());
+        assert!(inbox.get_pending_request().is_none());
         assert_eq!(poll.outstanding(), None);
         assert_eq!(poll.ready(), None);
     }
