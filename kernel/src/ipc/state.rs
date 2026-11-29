@@ -1,5 +1,7 @@
 use alloc::{collections::VecDeque, vec::Vec};
-use serverlib::abi::{IPC_EVENT_COMPLETION, IPC_EVENT_REQUEST, IpcEvent, KERNEL_SENDER_ID, Message};
+use serverlib::abi::{
+    IPC_EVENT_COMPLETION, IPC_EVENT_REQUEST, IpcEvent, KERNEL_SENDER_ID, Message,
+};
 
 use crate::{errno::Errno, structures::Counter};
 
@@ -7,7 +9,8 @@ use crate::{errno::Errno, structures::Counter};
 pub enum RequestState {
     Queued,
     Delivered,
-    Completed,
+    // Kernel-originated replies remain here until the kernel collects them.
+    Completed { result: usize, reply_length: usize },
 }
 
 #[derive(Debug)]
@@ -15,142 +18,154 @@ pub struct Request {
     pub id: usize,
     pub message: Message,
     pub state: RequestState,
-    pub result: Option<usize>,
-    // for requests from kernel - additional data
+    // Owned storage for kernel-originated payloads, also retained for replies.
     pub kernel_data: Option<Vec<u8>>,
-    pub reply_length: usize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct CurrentReq {
+pub struct RequestKey {
     pub destination: usize,
     pub id: usize,
 }
 
-#[derive(Debug)]
-struct OutgoingRequest {
-    current: CurrentReq,
-    result: Option<usize>,
+// Shared bookkeeping for a blocking call and an asynchronous send.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Outgoing {
+    pub key: RequestKey,
+    pub completion: Option<usize>,
+}
+
+impl Outgoing {
+    fn new(key: RequestKey) -> Self {
+        Self {
+            key,
+            completion: None,
+        }
+    }
+
+    fn is_active(&self, key: RequestKey) -> bool {
+        self.key == key && self.completion.is_none()
+    }
+
+    fn complete(&mut self, key: RequestKey, result: usize) -> bool {
+        if !self.is_active(key) {
+            return false;
+        }
+        self.completion = Some(result);
+        true
+    }
+}
+
+#[derive(Debug, Default)]
+enum EventKind {
+    #[default]
+    Request,
+    Completion,
 }
 
 #[derive(Debug, Default)]
 pub struct IpcState {
-    pub inbox: Inbox,
-    pub outbox: Outbox,
-    pub pending_call: Option<CurrentReq>,
-    pub call_result: Option<usize>,
-    completion_next: bool,
+    pub(crate) inbox: Inbox,
+    pub(crate) outbox: Outbox,
+    call: Option<Outgoing>,
+    next_event: EventKind,
 }
 
 #[derive(Debug, Default)]
-pub struct Inbox {
+pub(crate) struct Inbox {
     requests: VecDeque<Request>,
 }
 
 #[derive(Debug, Default)]
-pub struct Outbox {
-    requests: VecDeque<OutgoingRequest>,
+pub(crate) struct Outbox {
+    requests: VecDeque<Outgoing>,
 }
 
 impl IpcState {
+    // Select without consuming, alternating kinds when both are ready.
+    pub fn get_pending_event(&self) -> Option<IpcEvent> {
+        let request = self.inbox.pending_request_event();
+        let completion = self.outbox.pending_completion_event();
+        match self.next_event {
+            EventKind::Request => request.or(completion),
+            EventKind::Completion => completion.or(request),
+        }
+    }
+
+    // Commit only after successful copy-out; failures leave the event pending.
+    pub fn mark_event_delivered(&mut self, event: IpcEvent) {
+        match event.kind {
+            IPC_EVENT_REQUEST => {
+                if let Some(request) = self.inbox.get_mut(event.id) {
+                    request.state = RequestState::Delivered;
+                }
+                self.next_event = EventKind::Completion;
+            }
+            IPC_EVENT_COMPLETION => {
+                self.outbox.remove(event.id);
+                self.next_event = EventKind::Request;
+            }
+            _ => {}
+        }
+    }
+
+    pub(crate) fn pending_call(&self) -> Option<&Outgoing> {
+        self.call.as_ref()
+    }
+
     // Track the sole blocking call, rejecting a second unfinished call.
-    pub fn begin_call(&mut self, destination: usize, id: usize) -> Result<(), Errno> {
-        if self.pending_call.is_some() {
+    pub fn start_call(&mut self, destination: usize, id: usize) -> Result<(), Errno> {
+        if self.call.is_some() {
             return Err(Errno::EAGAIN);
         }
-        self.pending_call = Some(CurrentReq { destination, id });
-        self.call_result = None;
+        self.call = Some(Outgoing::new(RequestKey { destination, id }));
         Ok(())
     }
 
-    // Clear blocking-call bookkeeping only when destination and ID match.
+    // Clear call bookkeeping only when destination and ID match.
     pub fn finish_call(&mut self, destination: usize, id: usize) -> bool {
-        if self.pending_call != Some(CurrentReq { destination, id }) {
+        if self.call.as_ref().map(|call| call.key) != Some(RequestKey { destination, id }) {
             return false;
         }
-        self.pending_call = None;
-        self.call_result = None;
+        self.call = None;
         true
     }
 
-    // Check whether a blocking call or outbox entry still permits payload access.
-    pub fn outgoing_active(&self, current: CurrentReq) -> bool {
-        (self.pending_call == Some(current) && self.call_result.is_none())
-            || self.outbox.is_active(current.destination, current.id)
-    }
-
-    // Record a matching outgoing result once and report whether a waiter should wake.
-    pub fn complete_outgoing(&mut self, current: CurrentReq, result: usize) -> bool {
-        if self.pending_call == Some(current) && self.call_result.is_none() {
-            self.call_result = Some(result);
-            true
-        } else {
-            self.outbox
-                .complete(current.destination, current.id, result)
-        }
-    }
-
-    // Select a ready event without consuming it, alternating kinds when both are ready.
-    pub fn get_pending_event(&self) -> Option<IpcEvent> {
-        let request = self.inbox.get_pending_request().map(|request| IpcEvent {
-            kind: IPC_EVENT_REQUEST,
-            id: request.id,
-            result: 0,
-            message: request.message,
-        });
-        let completion = self.outbox.peek_completion();
-        if self.completion_next {
-            completion.or(request)
-        } else {
-            request.or(completion)
-        }
-    }
-
-    // Commit delivery only after the selected event has been copied to userspace.
-    pub fn mark_event_delivered(&mut self, event: IpcEvent) {
-        if event.kind == IPC_EVENT_REQUEST {
-            if let Some(request) = self.inbox.get_mut(event.id) {
-                request.state = RequestState::Delivered;
+    // Record a result once and report whether a caller should wake.
+    pub fn complete_outgoing(&mut self, key: RequestKey, result: usize) -> bool {
+        if let Some(call) = self.call.as_mut() {
+            if call.complete(key, result) {
+                return true;
             }
-            self.completion_next = true;
-        } else if event.kind == IPC_EVENT_COMPLETION {
-            self.outbox.remove(event.id);
-            self.completion_next = false;
         }
+        self.outbox.complete(key.destination, key.id, result)
+    }
+
+    // A completed or cancelled operation no longer permits payload access.
+    pub fn outgoing_active(&self, key: RequestKey) -> bool {
+        self.call.as_ref().is_some_and(|call| call.is_active(key))
+            || self.outbox.is_active(key.destination, key.id)
     }
 }
 
 impl Inbox {
-    // Enqueue a stamped request, consuming any supplied owned payload.
-    pub fn push(
-        &mut self,
-        ids: &mut Counter,
-        sender: usize,
-        message: Message,
-        mut data: Option<Vec<u8>>,
-    ) -> Result<usize, Errno> {
-        if data.is_some() && sender != KERNEL_SENDER_ID {
-            return Err(Errno::EINVAL);
-        }
-        let id = next_request_id(ids)?;
-        self.push_with_id(id, sender, message, &mut data)?;
-        Ok(id)
-    }
-
-    // Enqueue with an allocated ID.
-    pub fn push_with_id(
+    // Stamp identity and normalize kernel payloads before publishing the request.
+    pub(crate) fn enqueue(
         &mut self,
         id: usize,
         sender: usize,
         mut message: Message,
-        data: &mut Option<Vec<u8>>,
+        data: Option<Vec<u8>>,
     ) -> Result<(), Errno> {
         if data.is_some() && sender != KERNEL_SENDER_ID {
             return Err(Errno::EINVAL);
         }
-        if let Some(data) = data.as_mut() {
-            message.args[1] = data.as_mut_ptr() as usize;
+        if let Some(data) = data.as_ref() {
             message.args[2] = data.len();
+        }
+        // Kernel payloads are accessed by request ID, never by a wire pointer.
+        if sender == KERNEL_SENDER_ID {
+            message.args[1] = 0;
         }
         self.requests.try_reserve(1).map_err(|_| Errno::ENOMEM)?;
         message.sender = sender;
@@ -158,97 +173,88 @@ impl Inbox {
             id,
             message,
             state: RequestState::Queued,
-            result: None,
-            kernel_data: data.take(),
-            reply_length: 0,
+            kernel_data: data,
         });
         Ok(())
     }
 
-    // Borrow the oldest queued request without marking it delivered.
-    fn get_pending_request(&self) -> Option<&Request> {
-        self.requests
+    fn pending_request_event(&self) -> Option<IpcEvent> {
+        let request = self
+            .requests
             .iter()
-            .find(|request| request.state == RequestState::Queued)
+            .find(|request| request.state == RequestState::Queued)?;
+        Some(IpcEvent {
+            kind: IPC_EVENT_REQUEST,
+            id: request.id,
+            result: 0,
+            message: request.message,
+        })
     }
 
-    // Borrow an inbox request by ID regardless of its delivery state.
-    pub fn get(&self, id: usize) -> Option<&Request> {
+    pub(crate) fn get(&self, id: usize) -> Option<&Request> {
         self.requests.iter().find(|request| request.id == id)
     }
 
-    // Mutably borrow an inbox request by ID regardless of its delivery state.
-    pub fn get_mut(&mut self, id: usize) -> Option<&mut Request> {
+    pub(crate) fn get_mut(&mut self, id: usize) -> Option<&mut Request> {
         self.requests.iter_mut().find(|request| request.id == id)
     }
 
-    // Remove an inbox request and return its owned payload with it.
-    pub fn remove(&mut self, id: usize) -> Option<Request> {
+    // Also returns owned payload storage when completion or cancellation reaps it.
+    pub(crate) fn remove(&mut self, id: usize) -> Option<Request> {
         let index = self.requests.iter().position(|request| request.id == id)?;
         self.requests.remove(index)
     }
 }
 
 impl Outbox {
-    // Report whether no outgoing requests or unconsumed completions remain.
-    pub fn is_empty(&self) -> bool {
+    pub(crate) fn is_empty(&self) -> bool {
         self.requests.is_empty()
     }
 
-    // Remove an outgoing request and discard its unconsumed result, if any.
-    pub fn remove(&mut self, id: usize) -> Option<CurrentReq> {
-        let index = self
-            .requests
-            .iter()
-            .position(|request| request.current.id == id)?;
-        self.requests.remove(index).map(|request| request.current)
-    }
-
-    // Remove the oldest outbox entry without allocating during lifecycle cleanup.
-    pub fn pop(&mut self) -> Option<CurrentReq> {
-        self.requests.pop_front().map(|request| request.current)
-    }
-
-    // Reserve storage and insert an outbox entry before publishing its request.
-    pub fn push(&mut self, destination: usize, id: usize) -> Result<(), Errno> {
+    // Reserve completion storage before the transport publishes the request.
+    pub(crate) fn push(&mut self, destination: usize, id: usize) -> Result<(), Errno> {
         self.requests.try_reserve(1).map_err(|_| Errno::ENOMEM)?;
-        self.requests.push_back(OutgoingRequest {
-            current: CurrentReq { destination, id },
-            result: None,
-        });
+        self.requests
+            .push_back(Outgoing::new(RequestKey { destination, id }));
         Ok(())
     }
 
-    // Check whether a matching outbox entry still awaits a reply.
-    pub fn is_active(&self, destination: usize, id: usize) -> bool {
-        self.requests
-            .iter()
-            .any(|s| s.current == CurrentReq { destination, id } && s.result.is_none())
+    pub(crate) fn is_active(&self, destination: usize, id: usize) -> bool {
+        let key = RequestKey { destination, id };
+        self.requests.iter().any(|request| request.is_active(key))
     }
 
-    // Store an async result once without allocating or replacing a completion.
-    pub fn complete(&mut self, destination: usize, id: usize, result: usize) -> bool {
-        let Some(request) = self
-            .requests
-            .iter_mut()
-            .find(|s| s.current == CurrentReq { destination, id } && s.result.is_none())
-        else {
+    // Completion must not allocate or overwrite an earlier result.
+    pub(crate) fn complete(&mut self, destination: usize, id: usize, result: usize) -> bool {
+        let key = RequestKey { destination, id };
+        let Some(request) = self.requests.iter_mut().find(|request| request.key == key) else {
             return false;
         };
-        request.result = Some(result);
-        true
+        request.complete(key, result)
     }
 
-    // Borrow the first ready completion without removing its outbox entry.
-    pub fn peek_completion(&self) -> Option<IpcEvent> {
+    fn pending_completion_event(&self) -> Option<IpcEvent> {
         self.requests.iter().find_map(|request| {
-            request.result.map(|result| IpcEvent {
+            request.completion.map(|result| IpcEvent {
                 kind: IPC_EVENT_COMPLETION,
-                id: request.current.id,
+                id: request.key.id,
                 result,
                 message: Message::default(),
             })
         })
+    }
+
+    // Discard an active request or an unconsumed completion by ID.
+    pub(crate) fn remove(&mut self, id: usize) -> Option<RequestKey> {
+        let index = self
+            .requests
+            .iter()
+            .position(|request| request.key.id == id)?;
+        self.requests.remove(index).map(|request| request.key)
+    }
+
+    pub(crate) fn pop(&mut self) -> Option<RequestKey> {
+        self.requests.pop_front().map(|request| request.key)
     }
 }
 

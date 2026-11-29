@@ -152,9 +152,10 @@ fn inbox_allocation_failure_retries_with_due_without_another_tick() {
     let mut ids = structures::Counter::new();
     poll.configure(19);
     poll.tick(true);
+    let failed_id = ipc::next_request_id(&mut ids).unwrap();
     FAIL.with(|flag| flag.set(true));
-    let result = inbox.inbox.push(
-        &mut ids,
+    let result = inbox.inbox.enqueue(
+        failed_id,
         abi::KERNEL_SENDER_ID,
         abi::Message::default(),
         None,
@@ -166,9 +167,10 @@ fn inbox_allocation_failure_retries_with_due_without_another_tick() {
     assert!(inbox.get_pending_event().is_none());
     poll.tick(false);
     assert_eq!(poll.ready(), Some((19, true)));
-    let id = inbox.inbox
-        .push(
-            &mut ids,
+    let id = ipc::next_request_id(&mut ids).unwrap();
+    inbox.inbox
+        .enqueue(
+            id,
             abi::KERNEL_SENDER_ID,
             abi::Message::default(),
             None,
@@ -187,9 +189,10 @@ fn collecting_acknowledgements_does_not_accumulate_inbox_entries() {
     poll.configure(19);
     for _ in 0..1000 {
         poll.tick(false);
-        let id = inbox.inbox
-            .push(
-                &mut ids,
+        let id = ipc::next_request_id(&mut ids).unwrap();
+        inbox.inbox
+            .enqueue(
+                id,
                 abi::KERNEL_SENDER_ID,
                 abi::Message::default(),
                 None,
@@ -198,10 +201,9 @@ fn collecting_acknowledgements_does_not_accumulate_inbox_entries() {
         poll.sent(id);
         assert_eq!(deliver_event(&mut inbox), Some(id));
         let request = inbox.inbox.get_mut(id).unwrap();
-        request.state = ipc::RequestState::Completed;
-        request.result = Some(0);
+        request.state = ipc::RequestState::Completed { result: 0, reply_length: 0 };
         let reply = inbox.inbox.remove(id).unwrap();
-        assert_eq!(reply.result, Some(0));
+        assert_eq!(reply.state, ipc::RequestState::Completed { result: 0, reply_length: 0 });
         poll.acknowledge(id);
         assert!(inbox.inbox.get(id).is_none());
         assert!(inbox.get_pending_event().is_none());
@@ -215,16 +217,17 @@ fn disabling_dead_peer_revokes_queued_delivered_or_completed_notification() {
     for state in [
         ipc::RequestState::Queued,
         ipc::RequestState::Delivered,
-        ipc::RequestState::Completed,
+        ipc::RequestState::Completed { result: 0, reply_length: 0 },
     ] {
         let mut poll = poll::PollState::default();
         let mut inbox = ipc::IpcState::default();
         let mut ids = structures::Counter::new();
         poll.configure(19);
         poll.tick(false);
-        let id = inbox.inbox
-            .push(
-                &mut ids,
+        let id = ipc::next_request_id(&mut ids).unwrap();
+        inbox.inbox
+            .enqueue(
+                id,
                 abi::KERNEL_SENDER_ID,
                 abi::Message::default(),
                 None,

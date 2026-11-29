@@ -80,16 +80,16 @@ fn collecting_acknowledgements_does_not_accumulate_completed_inbox_entries() {
     poll.configure(7);
     for _ in 0..1000 {
         poll.tick();
-        let id = inbox.inbox
-            .push(&mut ids, 0, abi::Message::default(), None)
+        let id = ipc::next_request_id(&mut ids).unwrap();
+        inbox.inbox
+            .enqueue(id, 0, abi::Message::default(), None)
             .unwrap();
         poll.sent(id);
         assert_eq!(deliver_event(&mut inbox), Some(id));
         let request = inbox.inbox.get_mut(id).unwrap();
-        request.state = ipc::RequestState::Completed;
-        request.result = Some(0);
+        request.state = ipc::RequestState::Completed { result: 0, reply_length: 0 };
         let reply = inbox.inbox.remove(id).unwrap();
-        assert_eq!(reply.result, Some(0));
+        assert_eq!(reply.state, ipc::RequestState::Completed { result: 0, reply_length: 0 });
         poll.acknowledge(id);
         assert!(inbox.inbox.get(id).is_none());
         assert_eq!(poll.outstanding(), None);
@@ -103,14 +103,16 @@ fn inbox_allocation_failure_can_retry_without_another_tick() {
     let mut ids = structures::Counter::new();
     poll.configure(7);
     poll.tick();
+    let failed_id = ipc::next_request_id(&mut ids).unwrap();
     FAIL.with(|flag| flag.set(true));
-    let result = inbox.inbox.push(&mut ids, 0, abi::Message::default(), None);
+    let result = inbox.inbox.enqueue(failed_id, 0, abi::Message::default(), None);
     FAIL.with(|flag| flag.set(false));
     assert!(matches!(result, Err(errno::Errno::ENOMEM)));
     assert_eq!(poll.ready(), Some(7));
     assert!(inbox.get_pending_event().is_none());
-    let id = inbox.inbox
-        .push(&mut ids, 0, abi::Message::default(), None)
+    let id = ipc::next_request_id(&mut ids).unwrap();
+    inbox.inbox
+        .enqueue(id, 0, abi::Message::default(), None)
         .unwrap();
     poll.sent(id);
     assert_eq!(poll.outstanding(), Some(id));

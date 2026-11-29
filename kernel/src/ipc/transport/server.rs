@@ -9,12 +9,12 @@ use crate::{
         Kernel,
         syscall::{SYS_READ, SYS_WRITE},
     },
-    process::{ProcState, Process, signals},
+    process::{Process, signals},
     virtmemory::{copy_between, copy_in_cont, copy_in_slice, copy_out, copy_out_cont},
 };
 
-use super::super::state::{CurrentReq, RequestState};
-use super::{channel, current_request, find_process};
+use super::super::state::{RequestKey, RequestState};
+use super::{channel, current_request, find_process, sleep};
 
 // Resolve current session membership through a live delivered application request.
 pub fn caller_session(
@@ -46,21 +46,17 @@ pub fn receive(proc: &mut Process, event_out: usize) -> Result<(), Errno> {
             proc.ipc.mark_event_delivered(event);
             return Ok(());
         }
-        unsafe { proc.lock.lock_manual() };
-        proc.sleep_channel = Some(channel(proc));
-        proc.state = ProcState::Sleeping;
-        drop(kernel);
-        unsafe { proc.sleep_locked() };
+        sleep(proc, kernel);
     }
 }
 
-// Validate payload bounds and compute the caller address for a requested slice.
-fn payload_range(message: Message, offset: usize, length: usize) -> Result<usize, Errno> {
+// Validate bounds independently of whether the payload is kernel- or user-owned.
+fn check_payload_range(message: Message, offset: usize, length: usize) -> Result<(), Errno> {
     let end = offset.checked_add(length).ok_or(Errno::EINVAL)?;
     if end > message.args[2] {
         return Err(Errno::EINVAL);
     }
-    message.args[1].checked_add(offset).ok_or(Errno::EFAULT)
+    Ok(())
 }
 
 // Copy a live request's source bytes into the receiving process's buffer.
@@ -76,17 +72,19 @@ pub fn read_payload(
     if message.operation != SYS_WRITE && message.operation & CUSTOM_OPERATION_BIT == 0 {
         return Err(Errno::EINVAL);
     }
-    let source = payload_range(message, offset, length)?;
+    check_payload_range(message, offset, length)?;
     if message.sender == KERNEL_SENDER_ID {
         let request = proc.ipc.inbox.get(id).unwrap();
         let data = request.kernel_data.as_ref().ok_or(Errno::EINVAL)?;
         let bytes = data.get(offset..offset + length).ok_or(Errno::EINVAL)?;
         copy_out_cont(&mut proc.pagetable, destination, bytes).map_err(|_| Errno::EFAULT)?;
     } else if proc.pid == Some(message.sender) {
+        let source = message.args[1].checked_add(offset).ok_or(Errno::EFAULT)?;
         let bytes =
             copy_in_cont::<u8>(&mut proc.pagetable, source, length).map_err(|_| Errno::EFAULT)?;
         copy_out_cont(&mut proc.pagetable, destination, &bytes).map_err(|_| Errno::EFAULT)?;
     } else {
+        let source = message.args[1].checked_add(offset).ok_or(Errno::EFAULT)?;
         let caller = find_process(&mut kernel.process_table, message.sender).ok_or(Errno::ESRCH)?;
         copy_between(
             &mut caller.pagetable,
@@ -113,7 +111,7 @@ pub fn reply(
         // stale reply
         return Ok(());
     };
-    if request.state == RequestState::Completed {
+    if matches!(request.state, RequestState::Completed { .. }) {
         return Ok(());
     }
     if request.state != RequestState::Delivered {
@@ -132,7 +130,7 @@ pub fn reply(
         {
             return Err(Errno::EINVAL);
         }
-        let destination = payload_range(message, 0, length)?;
+        check_payload_range(message, 0, length)?;
         if message.sender == KERNEL_SENDER_ID {
             let request = proc.ipc.inbox.get_mut(id).unwrap();
             let data = request.kernel_data.as_mut().ok_or(Errno::EINVAL)?;
@@ -141,7 +139,8 @@ pub fn reply(
         } else if proc.pid == Some(message.sender) {
             let bytes = copy_in_cont::<u8>(&mut proc.pagetable, source, length)
                 .map_err(|_| Errno::EFAULT)?;
-            copy_out_cont(&mut proc.pagetable, destination, &bytes).map_err(|_| Errno::EFAULT)?;
+            copy_out_cont(&mut proc.pagetable, message.args[1], &bytes)
+                .map_err(|_| Errno::EFAULT)?;
         } else {
             let caller =
                 find_process(&mut kernel.process_table, message.sender).ok_or(Errno::ESRCH)?;
@@ -149,7 +148,7 @@ pub fn reply(
                 &mut proc.pagetable,
                 source,
                 &mut caller.pagetable,
-                destination,
+                message.args[1],
                 length,
             )
             .map_err(|_| Errno::EFAULT)?;
@@ -157,12 +156,15 @@ pub fn reply(
     }
     if message.sender == KERNEL_SENDER_ID {
         let request = proc.ipc.inbox.get_mut(id).unwrap();
-        request.result = Some(result);
-        request.reply_length = length;
-        request.state = RequestState::Completed;
+        request.state = RequestState::Completed {
+            result,
+            reply_length: length,
+        };
         let destination = proc.pid.ok_or(Errno::ESRCH)?;
         for caller in &mut kernel.process_table {
-            if caller.ipc.pending_call == Some(CurrentReq { destination, id }) {
+            if caller.ipc.pending_call().map(|call| call.key)
+                == Some(RequestKey { destination, id })
+            {
                 caller.wakeup_on(Some(channel(caller)));
             }
         }
@@ -172,11 +174,11 @@ pub fn reply(
     let destination = proc.pid.ok_or(Errno::ESRCH)?;
     if message.sender == destination {
         proc.ipc
-            .complete_outgoing(CurrentReq { destination, id }, result);
+            .complete_outgoing(RequestKey { destination, id }, result);
     } else if let Some(caller) = find_process(&mut kernel.process_table, message.sender) {
         if caller
             .ipc
-            .complete_outgoing(CurrentReq { destination, id }, result)
+            .complete_outgoing(RequestKey { destination, id }, result)
         {
             caller.wakeup_on(Some(channel(caller)));
         }

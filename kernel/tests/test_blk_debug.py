@@ -31,8 +31,8 @@ def test_live_block_call_cancellation(symbols, tmp_path, rootfs_image, signal):
     installed = subprocess.run(["debugfs", "-w", "-R", f"write {probe} /blk-cancel", str(image)],
                                check=True, capture_output=True, text=True)
     assert "Allocated inode:" in installed.stdout
-    # Inject a pending signal at the actual interruptible wait checkpoint,
-    # before the server runs. Signal permission/delivery syscalls are covered
+    # Inject a pending signal at the call loop's interruption check, before
+    # sleeping lets the server reply. Signal permission/delivery syscalls are covered
     # separately; this isolates cancellation and syscall resume/exit behavior.
     commands = """
 python
@@ -41,14 +41,14 @@ class Cancel(gdb.Breakpoint):
         proc = gdb.parse_and_eval("proc")
         return (int(proc.dereference()["fs_caller"]) == 0
                 and int(proc.dereference()["id"]) != 0
-                and "Some" in str(proc.dereference()["ipc"]["pending_call"]))
+                and "Some" in str(proc.dereference()["ipc"]["call"]))
 checkpoint = Cancel("KERNEL_WAIT_CHECKPOINT")
 end
 continue
 python
 import re
 caller = gdb.parse_and_eval("proc")
-pending = str(caller.dereference()["ipc"]["pending_call"])
+pending = str(caller.dereference()["ipc"]["call"])
 match = re.search(r"destination: (\\d+), id: (\\d+)", pending)
 assert match, pending
 destination, cancelled_id = map(int, match.groups())
@@ -67,20 +67,23 @@ signal_field = caller.dereference()["pending_signals"]
 value = int(signal_field) | (1 << (SIGNAL_NUMBER - 1))
 gdb.selected_inferior().write_memory(int(signal_field.address), value.to_bytes(8, "little"))
 checkpoint.delete()
+class Cancelled(gdb.Breakpoint):
+    def stop(self):
+        return str(caller.dereference()["ipc"]["call"]).endswith("None")
+cancelled = Cancelled("main::servers::uart::service")
 end
-break main::ipc::transport::user::cancel_call
 continue
-finish
 python
-assert "None" in str(caller.dereference()["ipc"]["pending_call"])
+assert str(caller.dereference()["ipc"]["call"]).endswith("None")
 assert cancelled_id not in request_ids()
 print("BLK030_LIVE_CANCELLED")
+cancelled.delete()
 end
 """
     commands = commands.replace("SIGNAL_NUMBER", str(signal))
     source = ROOT / "src/ipc/transport/kernel.rs"
-    wait_line = next(i for i, line in enumerate(source.read_text().splitlines(), 1)
-                     if "proc.state = ProcState::Sleeping;" in line)
+    wait_line = next(i for i, line in reversed(list(enumerate(source.read_text().splitlines(), 1)))
+                     if "if proc.fs_caller == 0 && signals::has_interrupting_pending(proc)" in line)
     commands = commands.replace("KERNEL_WAIT_CHECKPOINT", f"{source}:{wait_line}")
     guest = "/blk-cancel"
     if signal == 9:
@@ -101,6 +104,19 @@ def word(address, size=4):
     return int.from_bytes(inferior.read_memory(address, size).tobytes(), "little")
 def put(value, number):
     inferior.write_memory(int(value.address), number.to_bytes(value.type.sizeof, "little"))
+def find_field(value, name, depth=0):
+    if depth > 10:
+        raise LookupError(name)
+    for field in value.type.fields():
+        if field.name == name:
+            return value[name]
+    for field in value.type.fields():
+        if field.name is not None:
+            try:
+                return find_field(value[field.name], name, depth + 1)
+            except (LookupError, gdb.error, TypeError):
+                pass
+    raise LookupError(name)
 def entries(proc):
     requests = proc.dereference()["ipc"]["inbox"]["requests"]
     pointer = requests["buf"]["inner"]["ptr"]["pointer"]["pointer"]
@@ -125,15 +141,18 @@ receive.delete()
 request_id = int(item["id"])
 assert int(item["message"]["sender"]) == 0
 assert int(item["message"]["args"][2]) == 512
-buffer = int(item["message"]["args"][1])
+assert int(item["message"]["args"][1]) == 0
+# The wire message deliberately contains no kernel pointer. Inspect the owned
+# Vec through debug information instead.
+buffer = int(find_field(item["kernel_data"], "buf")["inner"]["ptr"]["pointer"]["pointer"])
 saved = inferior.read_memory(int(item.address), item.type.sizeof).tobytes()
 # Isolate this experiment from ext4 parsing: detach init's pending-call identity
 # using the real server's empty Option representation. Init remains asleep.
 # This deliberately controls an existing kernel-stamped request, not a public
 # raw-write interface, and is NOT evidence of normal kernel-client construction.
 init = blkproc - int(blkproc.dereference()["id"])
-pending = init.dereference()["ipc"]["pending_call"]
-empty = blkproc.dereference()["ipc"]["pending_call"]
+pending = init.dereference()["ipc"]["call"]
+empty = blkproc.dereference()["ipc"]["call"]
 inferior.write_memory(int(pending.address),
     inferior.read_memory(int(empty.address), empty.type.sizeof))
 class Reply(gdb.Breakpoint):
@@ -148,7 +167,7 @@ def issue(operation, index=0, payload=None):
     inferior.write_memory(int(req.address), saved)
     req = current()
     put(req["message"]["operation"], operation)
-    for i, value in enumerate([index, buffer if operation != 0x80000403 else 0,
+    for i, value in enumerate([index, 0,
                                512 if operation != 0x80000403 else 0, 0, 0, 0]):
         put(req["message"]["args"][i], value)
     if payload is not None:
@@ -163,19 +182,6 @@ def issue(operation, index=0, payload=None):
 pattern = bytes((i * 29 + 7) & 255 for i in range(512))
 mmio = next(base for base in range(0x10001000, 0x10009000, 4096)
             if word(base) == 0x74726976 and word(base + 8) == 2)
-def find_field(value, name, depth=0):
-    if depth > 10:
-        raise LookupError(name)
-    for field in value.type.fields():
-        if field.name == name:
-            return value[name]
-    for field in value.type.fields():
-        if field.name is not None:
-            try:
-                return find_field(value[field.name], name, depth + 1)
-            except (LookupError, gdb.error, TypeError):
-                pass
-    raise LookupError(name)
 gdb.execute("set language c")
 reservation = gdb.parse_and_eval("'main::servers::blk::dma::RESERVED'")
 client = gdb.parse_and_eval("'main::fs::CLIENT'")
@@ -252,7 +258,7 @@ exit_point.delete()
 class Scheduler(gdb.Breakpoint):
     def stop(self):
         return "Zombie" in str(blkproc.dereference()["state"])
-scheduler = Scheduler("main::servers::uart_poll::service")
+scheduler = Scheduler("main::servers::uart::service")
 gdb.execute("continue")
 print("BLK030_SERVER_EXIT", blkproc.dereference()["state"])
 gdb.execute("set language c")

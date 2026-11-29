@@ -58,16 +58,16 @@ fn client_allocation_failure_never_publishes_work_or_changes_output() {
 #[test]
 fn owned_requests_can_be_revoked_in_every_delivery_state() {
     for state in [ipc_state::RequestState::Queued, ipc_state::RequestState::Delivered,
-        ipc_state::RequestState::Completed] {
+        ipc_state::RequestState::Completed { result: 512, reply_length: 512 }] {
         let mut inbox = ipc_state::Inbox::default();
         let mut caller = ipc_state::IpcState::default();
         let mut ids = structures::Counter::new();
-        let id = inbox.push(&mut ids, abi::KERNEL_SENDER_ID,
+        let id = ipc_state::next_request_id(&mut ids).unwrap();
+        inbox.enqueue(id, abi::KERNEL_SENDER_ID,
             abi::Message::default(), Some(vec![7; 512])).unwrap();
-        caller.begin_call(19, id).unwrap();
+        caller.start_call(19, id).unwrap();
         let request = inbox.get_mut(id).unwrap();
         request.state = state;
-        request.reply_length = 512;
         // Same production storage operations used by cancel_call: revoke the
         // destination entry before clearing the caller's pending-call identity.
         let revoked = inbox.remove(id).unwrap();
@@ -75,7 +75,7 @@ fn owned_requests_can_be_revoked_in_every_delivery_state() {
         assert_eq!(revoked.kernel_data.unwrap(), vec![7; 512]);
         assert!(inbox.get(id).is_none());
         assert!(inbox.get_mut(id).is_none()); // stale payload/reply lookup
-        assert!(caller.pending_call.is_none());
+        assert!(caller.pending_call().is_none());
         assert!(!caller.finish_call(19, id));
     }
 }

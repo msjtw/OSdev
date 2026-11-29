@@ -7,11 +7,11 @@ use crate::{
     KERNEL,
     errno::Errno,
     kernel::Kernel,
-    process::{ProcState, Process, signals},
+    process::{Process, signals},
 };
 
 use super::super::state::{RequestState, next_request_id};
-use super::{channel, find_process, user::cancel_call};
+use super::{channel, find_process, sleep, user::cancel_call};
 
 #[derive(Debug)]
 pub struct KernelReply {
@@ -36,10 +36,11 @@ pub fn send(
         crate::log::debug!("ipc: dropping kernel message to absent pid {}", destination);
         return Ok(None);
     };
-    let id = server
+    let id = next_request_id(ipc_req_id)?;
+    server
         .ipc
         .inbox
-        .push(ipc_req_id, KERNEL_SENDER_ID, message, data)?;
+        .enqueue(id, KERNEL_SENDER_ID, message, data)?;
     server.wakeup_on(Some(channel(server)));
     Ok(Some(id))
 }
@@ -53,7 +54,7 @@ pub fn call(
 ) -> Result<KernelReply, Errno> {
     {
         let mut kernel = KERNEL.get().unwrap().lock();
-        if proc.ipc.pending_call.is_some() {
+        if proc.ipc.pending_call().is_some() {
             return Err(Errno::EAGAIN);
         }
         if proc.fs_caller == 0 && signals::has_interrupting_pending(proc) {
@@ -63,14 +64,15 @@ pub fn call(
             Some(id) => id,
             None => next_request_id(&mut kernel.ipc_req_id)?,
         };
-        proc.ipc.begin_call(destination, id)?;
+        proc.ipc.start_call(destination, id)?;
     }
     loop {
         let mut kernel = KERNEL.get().unwrap().lock();
         let current = proc
             .ipc
-            .pending_call
-            .expect("kernel IPC call missing request");
+            .pending_call()
+            .expect("kernel IPC call missing request")
+            .key;
         if let Some(reply) = take_reply(&mut kernel, destination, current.id) {
             proc.ipc.finish_call(destination, current.id);
             return Ok(reply);
@@ -79,11 +81,7 @@ pub fn call(
             cancel_call(&mut kernel, proc);
             return Err(Errno::EINTR);
         }
-        unsafe { proc.lock.lock_manual() };
-        proc.sleep_channel = Some(channel(proc));
-        proc.state = ProcState::Sleeping;
-        drop(kernel);
-        unsafe { proc.sleep_locked() };
+        sleep(proc, kernel);
     }
 }
 
@@ -91,14 +89,20 @@ pub fn call(
 pub fn take_reply(kernel: &mut Kernel, destination: usize, id: usize) -> Option<KernelReply> {
     let server = find_process(&mut kernel.process_table, destination)?;
     let request = server.ipc.inbox.get(id)?;
-    if request.message.sender != KERNEL_SENDER_ID || request.state != RequestState::Completed {
+    if request.message.sender != KERNEL_SENDER_ID {
         return None;
     }
-    let result = request.result?;
+    let RequestState::Completed {
+        result,
+        reply_length,
+    } = request.state
+    else {
+        return None;
+    };
     let request = server.ipc.inbox.remove(id)?;
     Some(KernelReply {
         result,
         data: request.kernel_data,
-        reply_length: request.reply_length,
+        reply_length,
     })
 }

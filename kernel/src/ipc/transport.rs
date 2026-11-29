@@ -7,10 +7,11 @@ use serverlib::abi::KERNEL_SENDER_ID;
 use crate::{
     errno::Errno,
     kernel::Kernel,
+    lock::IntMutexGuard,
     process::{ProcState, Process},
 };
 
-use super::state::{CurrentReq, Request, RequestState};
+use super::state::{Request, RequestKey, RequestState};
 
 // Find a process by PID, excluding unused slots and zombies.
 pub(super) fn find_process(table: &mut [Process], pid: usize) -> Option<&mut Process> {
@@ -24,11 +25,21 @@ pub(super) fn channel(proc: &Process) -> usize {
     &proc.ipc as *const super::state::IpcState as usize
 }
 
+// Hold the process lock before releasing the kernel lock so no wakeup is lost.
+// The caller must recheck its readiness and interruption conditions after waking.
+pub(super) fn sleep(proc: &mut Process, kernel: IntMutexGuard<'_, Kernel>) {
+    unsafe { proc.lock.lock_manual() };
+    proc.sleep_channel = Some(channel(proc));
+    proc.state = ProcState::Sleeping;
+    drop(kernel);
+    unsafe { proc.sleep_locked() };
+}
+
 // Remove a destination entry, including one retained in a zombie's inbox.
 pub(super) fn remove_destination_request(
     kernel: &mut Kernel,
     proc: &mut Process,
-    current: CurrentReq,
+    current: RequestKey,
 ) {
     if proc.pid == Some(current.destination) {
         proc.ipc.inbox.remove(current.id);
@@ -54,7 +65,7 @@ pub(super) fn current_request<'a>(
     if request.message.sender != KERNEL_SENDER_ID {
         let destination = server.pid.ok_or(Errno::ESRCH)?;
         let is_active =
-            |caller: &Process| caller.ipc.outgoing_active(CurrentReq { destination, id });
+            |caller: &Process| caller.ipc.outgoing_active(RequestKey { destination, id });
         let active = if request.message.sender == destination {
             is_active(server)
         } else {
