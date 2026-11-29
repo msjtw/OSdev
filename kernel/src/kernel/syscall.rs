@@ -15,7 +15,7 @@ use crate::{
             sys_lseek, sys_ppoll, sys_read, sys_statx, sys_write, sys_writev,
         },
         sys_memory::{sys_brk, sys_mmap, sys_munmap},
-        sys_ipc::{sys_ipc_call, sys_ipc_read_payload, sys_ipc_receive, sys_ipc_reply,
+        sys_ipc::{sys_ipc_call, sys_ipc_read_payload, sys_ipc_reply,
             sys_ipc_submit, sys_ipc_receive_event, sys_ipc_cancel},
         sys_proc::*,
         sys_signals::{sys_rt_sigaction, sys_rt_sigprocmask, sys_rt_sigreturn},
@@ -135,7 +135,6 @@ pub fn syscall(proc: &mut Process) {
 
         // microkernel syscalls
         serverlib::abi::SYS_IPC_CALL => sys_ipc_call(proc),
-        serverlib::abi::SYS_IPC_RECEIVE => sys_ipc_receive(proc),
         serverlib::abi::SYS_IPC_READ_PAYLOAD => sys_ipc_read_payload(proc),
         serverlib::abi::SYS_IPC_REPLY => sys_ipc_reply(proc),
         serverlib::abi::SYS_IPC_SUBMIT => sys_ipc_submit(proc),

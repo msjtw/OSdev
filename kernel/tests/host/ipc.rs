@@ -12,7 +12,7 @@ mod state;
 mod structures;
 
 use abi::Message;
-use state::{CurrentReq, Inbox, IpcState, RequestState};
+use state::{CurrentReq, IpcState, RequestState};
 use structures::Counter;
 
 fn track(queue: &mut IpcState, destination: usize, id: usize) {
@@ -22,15 +22,15 @@ fn track(queue: &mut IpcState, destination: usize, id: usize) {
 #[test]
 fn preallocated_id_correlates_outbox_and_destination_request() {
     let mut caller = IpcState::default();
-    let mut server = Inbox::default();
+    let mut server = IpcState::default();
     let mut ids = Counter::new();
     let id = state::next_request_id(&mut ids).unwrap();
     caller.outbox.push(7, id).unwrap();
-    server
+    server.inbox
         .push_with_id(id, 5, Message::default(), &mut None)
         .unwrap();
-    assert_eq!(server.get_pending_request().unwrap().id, id);
-    assert_eq!(server.get_pending_request().unwrap().message.sender, 5);
+    assert_eq!(server.get_pending_event().unwrap().id, id);
+    assert_eq!(server.get_pending_event().unwrap().message.sender, 5);
     assert!(caller.outbox.is_active(7, id));
     assert_eq!(state::next_request_id(&mut ids).unwrap(), id + 1);
 }
@@ -38,14 +38,14 @@ fn preallocated_id_correlates_outbox_and_destination_request() {
 #[test]
 fn failed_enqueue_can_roll_back_preinserted_outbox_entry() {
     let mut caller = IpcState::default();
-    let mut server = Inbox::default();
+    let mut server = IpcState::default();
     caller.outbox.push(7, 10).unwrap();
     let mut data = Some(vec![1, 2, 3]);
     assert!(matches!(
-        server.push_with_id(10, 5, Message::default(), &mut data),
+        server.inbox.push_with_id(10, 5, Message::default(), &mut data),
         Err(errno::Errno::EINVAL)
     ));
-    assert!(server.get_pending_request().is_none());
+    assert!(server.get_pending_event().is_none());
     assert_eq!(data.as_deref(), Some(&[1, 2, 3][..]));
     caller.outbox.remove(10).unwrap();
     assert!(!caller.outbox.is_active(7, 10));
@@ -116,7 +116,7 @@ fn draining_outbox_includes_completed_records_and_leaves_inbox_intact() {
     assert_eq!(queue.outbox.pop(), None);
     assert!(queue.outbox.is_empty());
     assert!(!queue.outbox.complete(8, 11, 8));
-    assert_eq!(queue.inbox.get_pending_request().unwrap().id, incoming);
+    assert_eq!(queue.get_pending_event().unwrap().id, incoming);
 }
 
 #[test]
@@ -206,45 +206,45 @@ fn repeated_completion_does_not_overwrite_the_first_result() {
 
 #[test]
 fn kernel_payload_is_transferred_to_the_inbox() {
-    let mut inbox = Inbox::default();
+    let mut inbox = IpcState::default();
     let mut ids = Counter::default();
-    let id = inbox
+    let id = inbox.inbox
         .push(&mut ids, 0, Message::default(), Some(vec![1, 2, 3]))
         .unwrap();
     assert_eq!(
-        inbox.get(id).unwrap().kernel_data.as_deref(),
+        inbox.inbox.get(id).unwrap().kernel_data.as_deref(),
         Some([1, 2, 3].as_slice())
     );
 }
 
 #[test]
 fn fifo_grows_beyond_the_original_suggested_capacity() {
-    let mut inbox = Inbox::default();
+    let mut inbox = IpcState::default();
     let mut ids = Counter::default();
     for id in 1..=1000 {
         assert_eq!(
-            inbox.push(&mut ids, 1, Message::default(), None).unwrap(),
+            inbox.inbox.push(&mut ids, 1, Message::default(), None).unwrap(),
             id
         );
     }
     for id in 1..=1000 {
-        assert_eq!(inbox.mark_request_delivered().unwrap(), id);
-        assert_eq!(inbox.remove(id).unwrap().id, id);
+        assert_eq!(deliver_event(&mut inbox).unwrap(), id);
+        assert_eq!(inbox.inbox.remove(id).unwrap().id, id);
     }
-    assert!(inbox.mark_request_delivered().is_none());
+    assert!(deliver_event(&mut inbox).is_none());
 }
 
 #[test]
 fn removing_cancelled_entries_preserves_fifo_order() {
-    let mut inbox = Inbox::default();
+    let mut inbox = IpcState::default();
     let mut ids = Counter::default();
     for _ in 1..=5 {
-        inbox.push(&mut ids, 1, Message::default(), None).unwrap();
+        inbox.inbox.push(&mut ids, 1, Message::default(), None).unwrap();
     }
-    inbox.remove(3);
-    inbox.remove(99);
+    inbox.inbox.remove(3);
+    inbox.inbox.remove(99);
     assert_eq!(
-        (0..4).map(|_| inbox.mark_request_delivered().unwrap()).collect::<Vec<_>>(),
+        (0..4).map(|_| deliver_event(&mut inbox).unwrap()).collect::<Vec<_>>(),
         [1, 2, 4, 5]
     );
 }
@@ -252,39 +252,39 @@ fn removing_cancelled_entries_preserves_fifo_order() {
 #[test]
 fn metadata_stamps_sender_without_changing_operation_arguments() {
     let mut ids = Counter::default();
-    let mut inbox = Inbox::default();
+    let mut inbox = IpcState::default();
     let message = Message {
         sender: 999,
         operation: 64,
         args: [1, 2, 3, 4, 5, 6],
     };
-    let id = inbox.push(&mut ids, 7, message, None).unwrap();
-    let request = inbox.get(id).unwrap();
+    let id = inbox.inbox.push(&mut ids, 7, message, None).unwrap();
+    let request = inbox.inbox.get(id).unwrap();
     assert_eq!(request.id, id);
     assert_eq!(request.message.sender, 7);
     assert_eq!(request.message.operation, 64);
     assert_eq!(request.message.args, message.args);
     assert_eq!(request.state, RequestState::Queued);
     assert_eq!(request.result, None);
-    assert_eq!(inbox.mark_request_delivered().unwrap(), id);
-    assert_eq!(inbox.get(id).unwrap().state, RequestState::Delivered);
+    assert_eq!(deliver_event(&mut inbox).unwrap(), id);
+    assert_eq!(inbox.inbox.get(id).unwrap().state, RequestState::Delivered);
 }
 
 #[test]
 fn ids_are_not_reused_across_inboxes_or_process_slot_reuse() {
     let mut ids = Counter::default();
-    let mut inbox = Inbox::default();
-    let mut other = Inbox::default();
-    let first = inbox.push(&mut ids, 1, Message::default(), None).unwrap();
-    let second = other.push(&mut ids, 1, Message::default(), None).unwrap();
-    inbox.remove(first).unwrap();
-    assert!(inbox.get(first).is_none());
-    assert_eq!(other.get(second).unwrap().id, second);
-    inbox = Inbox::default();
-    let third = inbox.push(&mut ids, 1, Message::default(), None).unwrap();
+    let mut inbox = IpcState::default();
+    let mut other = IpcState::default();
+    let first = inbox.inbox.push(&mut ids, 1, Message::default(), None).unwrap();
+    let second = other.inbox.push(&mut ids, 1, Message::default(), None).unwrap();
+    inbox.inbox.remove(first).unwrap();
+    assert!(inbox.inbox.get(first).is_none());
+    assert_eq!(other.inbox.get(second).unwrap().id, second);
+    inbox = IpcState::default();
+    let third = inbox.inbox.push(&mut ids, 1, Message::default(), None).unwrap();
     assert!(first > 0 && third > second && second > first);
     assert!(third <= isize::MAX as usize);
-    assert!(inbox.remove(first).is_none());
+    assert!(inbox.inbox.remove(first).is_none());
 }
 
 #[test]
@@ -297,7 +297,7 @@ fn incoming_requests_do_not_replace_pending_outgoing_call() {
         .inbox
         .push(&mut ids, 7, Message::default(), None)
         .unwrap();
-    assert_eq!(ipc.inbox.mark_request_delivered().unwrap(), incoming);
+    assert_eq!(deliver_event(&mut ipc).unwrap(), incoming);
     assert_eq!(
         ipc.pending_call,
         Some(CurrentReq {
@@ -322,17 +322,17 @@ fn incoming_requests_do_not_replace_pending_outgoing_call() {
 #[test]
 fn delivered_request_stays_in_inbox_until_completion_or_cancellation() {
     let mut ids = Counter::default();
-    let mut inbox = Inbox::default();
-    let id = inbox.push(&mut ids, 1, Message::default(), None).unwrap();
-    assert_eq!(inbox.mark_request_delivered().unwrap(), id);
-    assert!(inbox.mark_request_delivered().is_none());
-    assert_eq!(inbox.get(id).unwrap().state, RequestState::Delivered);
-    let request = inbox.get_mut(id).unwrap();
+    let mut inbox = IpcState::default();
+    let id = inbox.inbox.push(&mut ids, 1, Message::default(), None).unwrap();
+    assert_eq!(deliver_event(&mut inbox).unwrap(), id);
+    assert!(deliver_event(&mut inbox).is_none());
+    assert_eq!(inbox.inbox.get(id).unwrap().state, RequestState::Delivered);
+    let request = inbox.inbox.get_mut(id).unwrap();
     request.state = RequestState::Completed;
     request.result = Some(42);
-    assert_eq!(inbox.get(id).unwrap().result, Some(42));
-    assert_eq!(inbox.remove(id).unwrap().state, RequestState::Completed);
-    assert!(inbox.get(id).is_none());
+    assert_eq!(inbox.inbox.get(id).unwrap().result, Some(42));
+    assert_eq!(inbox.inbox.remove(id).unwrap().state, RequestState::Completed);
+    assert!(inbox.inbox.get(id).is_none());
 }
 
 #[test]
@@ -370,24 +370,24 @@ fn outgoing_helpers_correlate_calls_and_outbox_without_overwriting_results() {
 #[test]
 fn delivered_front_does_not_block_later_queued_requests() {
     let mut ids = Counter::default();
-    let mut inbox = Inbox::default();
-    let first = inbox.push(&mut ids, 1, Message::default(), None).unwrap();
-    let second = inbox.push(&mut ids, 2, Message::default(), None).unwrap();
-    assert_eq!(inbox.mark_request_delivered().unwrap(), first);
-    assert_eq!(inbox.mark_request_delivered().unwrap(), second);
-    assert!(inbox.get(first).is_some());
-    assert!(inbox.get(second).is_some());
-    inbox.remove(second);
-    assert!(inbox.get(first).is_some());
+    let mut inbox = IpcState::default();
+    let first = inbox.inbox.push(&mut ids, 1, Message::default(), None).unwrap();
+    let second = inbox.inbox.push(&mut ids, 2, Message::default(), None).unwrap();
+    assert_eq!(deliver_event(&mut inbox).unwrap(), first);
+    assert_eq!(deliver_event(&mut inbox).unwrap(), second);
+    assert!(inbox.inbox.get(first).is_some());
+    assert!(inbox.inbox.get(second).is_some());
+    inbox.inbox.remove(second);
+    assert!(inbox.inbox.get(first).is_some());
 }
 
 #[test]
 fn kernel_payload_is_owned_until_request_is_removed() {
     let mut ids = Counter::default();
-    let mut inbox = Inbox::default();
+    let mut inbox = IpcState::default();
     let data = vec![1u8, 2, 3, 4];
     let address = data.as_ptr() as usize;
-    let id = inbox
+    let id = inbox.inbox
         .push(
             &mut ids,
             abi::KERNEL_SENDER_ID,
@@ -395,32 +395,40 @@ fn kernel_payload_is_owned_until_request_is_removed() {
             Some(data),
         )
         .unwrap();
-    let request = inbox.get(id).unwrap();
+    let request = inbox.inbox.get(id).unwrap();
     assert_eq!(request.message.sender, abi::KERNEL_SENDER_ID);
     assert_eq!(request.message.args[1], address);
     assert_eq!(request.message.args[2], 4);
     assert_eq!(request.kernel_data.as_deref(), Some(&[1, 2, 3, 4][..]));
-    assert_eq!(inbox.mark_request_delivered(), Some(id));
-    let request = inbox.remove(id).unwrap();
+    assert_eq!(deliver_event(&mut inbox), Some(id));
+    let request = inbox.inbox.remove(id).unwrap();
     assert_eq!(request.kernel_data.unwrap(), [1, 2, 3, 4]);
-    assert!(inbox.get(id).is_none());
+    assert!(inbox.inbox.get(id).is_none());
 }
 
 #[test]
 fn non_kernel_sender_cannot_attach_owned_data() {
     let mut ids = Counter::default();
-    let mut inbox = Inbox::default();
+    let mut inbox = IpcState::default();
     let message = Message {
         sender: abi::KERNEL_SENDER_ID,
         ..Message::default()
     };
     for data in [vec![], vec![1, 2, 3]] {
         assert!(matches!(
-            inbox.push(&mut ids, 7, message, Some(data)),
+            inbox.inbox.push(&mut ids, 7, message, Some(data)),
             Err(errno::Errno::EINVAL)
         ));
     }
-    assert!(inbox.get_pending_request().is_none());
+    assert!(inbox.get_pending_event().is_none());
     // Rejection must not allocate an ID or enqueue a request.
-    assert_eq!(inbox.push(&mut ids, 7, message, None).unwrap(), 1);
+    assert_eq!(inbox.inbox.push(&mut ids, 7, message, None).unwrap(), 1);
+}
+
+// Simulate the successful copy-out commit through the unified event API.
+fn deliver_event(state: &mut IpcState) -> Option<usize> {
+    let event = state.get_pending_event()?;
+    assert_eq!(event.kind, abi::IPC_EVENT_REQUEST);
+    state.mark_event_delivered(event);
+    Some(event.id)
 }

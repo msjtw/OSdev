@@ -1,5 +1,5 @@
     .equ IPC_CALL, 0x80000001
-    .equ IPC_RECEIVE, 0x80000002
+    .equ IPC_RECEIVE_EVENT, 0x80000006
     .equ IPC_REPLY, 0x80000004
 
     .section .text
@@ -96,23 +96,28 @@ server:
     j failed
 #elif CASE == 2
     la a0, received
-    li a7, IPC_RECEIVE
+    li a7, IPC_RECEIVE_EVENT
     ecall
     j failed
 #else
     li a0, 0                  /* EFAULT must leave the oldest message queued. */
-    li a7, IPC_RECEIVE
+    li a7, IPC_RECEIVE_EVENT
     ecall
     li t0, -14
     bne a0, t0, failed
     li s3, 0
 receive_loop:
     la a0, received
-    li a7, IPC_RECEIVE
+    li a7, IPC_RECEIVE_EVENT
     ecall
-    blez a0, failed
-    mv s2, a0
+    bnez a0, failed
     la t0, received
+    lw t1, 0(t0)
+    bnez t1, failed           /* Must be a request event. */
+    lw s2, 4(t0)
+    blez s2, failed
+    la t0, received
+    addi t0, t0, 12          /* IpcEvent.message */
     lw t1, 0(t0)
     bne t1, s0, failed        /* Kernel overwrote the forged sender. */
     lw t1, 4(t0)
@@ -187,6 +192,6 @@ delay:
     .section .bss
     .balign 4
 received:
-    .space 32
+    .space 44
 siginfo:
     .space 128

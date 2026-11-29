@@ -1,5 +1,5 @@
     .equ IPC_CALL, 0x80000001
-    .equ IPC_RECEIVE, 0x80000002
+    .equ IPC_RECEIVE_EVENT, 0x80000006
     .equ IPC_REPLY, 0x80000004
 
     .section .text
@@ -44,11 +44,16 @@ _start:
 #endif
 #else
     la a0, incoming
-    li a7, IPC_RECEIVE
+    li a7, IPC_RECEIVE_EVENT
     ecall
-    blez a0, failed
-    mv s2, a0
+    bnez a0, failed
     la t0, incoming
+    lw t1, 0(t0)
+    bnez t1, failed           /* Must be a request event. */
+    lw s2, 4(t0)
+    blez s2, failed
+    la t0, incoming
+    addi t0, t0, 12          /* IpcEvent.message */
     lw t1, 0(t0)
     bne t1, s1, failed
     lw t1, 4(t0)
@@ -78,14 +83,19 @@ _start:
 #if CASE != 6
     /* Receiving B proves the first wait ended and the caller started a new one. */
     la a0, incoming
-    li a7, IPC_RECEIVE
+    li a7, IPC_RECEIVE_EVENT
     ecall
-    blez a0, failed
-    mv s3, a0
+    bnez a0, failed
+    la t0, incoming
+    lw t1, 0(t0)
+    bnez t1, failed           /* Must be a request event. */
+    lw s3, 4(t0)
+    blez s3, failed
 #if CASE == 0 || CASE >= 3
     beq s2, s3, failed
 #endif
     la t0, incoming
+    addi t0, t0, 12          /* IpcEvent.message */
     lw t1, 0(t0)
     bne t1, s1, failed
     lw t1, 4(t0)
@@ -187,7 +197,7 @@ client:
 #endif
 #if CASE == 2
     la a0, incoming
-    li a7, IPC_RECEIVE
+    li a7, IPC_RECEIVE_EVENT
     ecall
 #else
     mv a0, s0
@@ -305,7 +315,7 @@ success_end:
 handled:
     .space 4
 incoming:
-    .space 32
+    .space 44
 siginfo:
     .space 128
 pipefds:

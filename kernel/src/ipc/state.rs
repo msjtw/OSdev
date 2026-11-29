@@ -166,20 +166,10 @@ impl Inbox {
     }
 
     // Borrow the oldest queued request without marking it delivered.
-    pub fn get_pending_request(&self) -> Option<&Request> {
+    fn get_pending_request(&self) -> Option<&Request> {
         self.requests
             .iter()
             .find(|request| request.state == RequestState::Queued)
-    }
-
-    // Mark the oldest queued request delivered and return its ID.
-    pub fn mark_request_delivered(&mut self) -> Option<usize> {
-        let request = self
-            .requests
-            .iter_mut()
-            .find(|request| request.state == RequestState::Queued)?;
-        request.state = RequestState::Delivered;
-        Some(request.id)
     }
 
     // Borrow an inbox request by ID regardless of its delivery state.

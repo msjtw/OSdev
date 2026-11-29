@@ -4,7 +4,7 @@ use crate::{
     syscall::syscall,
 };
 
-use super::{Event, Message, Request};
+use super::{Event, Message};
 
 pub fn cancel(id: usize) -> Result<()> {
     decode(unsafe { syscall(abi::SYS_IPC_CANCEL, [id, 0, 0, 0, 0, 0]) }).map(|_| ())
@@ -28,17 +28,6 @@ pub fn receive_event() -> Result<Event> {
         )
     })?;
     event.try_into()
-}
-
-pub fn receive() -> Result<Request> {
-    let mut message = Message::default();
-    let id = decode(unsafe {
-        syscall(
-            abi::SYS_IPC_RECEIVE,
-            [&mut message as *mut Message as usize, 0, 0, 0, 0, 0],
-        )
-    })?;
-    Ok(Request { id, message })
 }
 
 pub unsafe fn call(destination: usize, message: &Message) -> Result<usize> {

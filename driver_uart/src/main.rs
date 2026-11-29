@@ -27,8 +27,9 @@ fn run(args: Args) -> ! {
     let uart = unsafe { Uart::new(address) };
     let mut service = Service::new(tty_pid);
     loop {
-        let request = match transport::receive() {
-            Ok(request) => request,
+        let request = match transport::receive_event() {
+            Ok(ipc::Event::Request(request)) => request,
+            Ok(ipc::Event::Completion { .. }) => syscall::exit(runtime::EXIT_FAILURE),
             Err(Error::EINTR) => continue,
             Err(_) => syscall::exit(runtime::EXIT_FAILURE),
         };

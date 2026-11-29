@@ -5,12 +5,14 @@ typedef unsigned char byte;
 #define CLIENTS CASE
 #define ROUNDS 3
 #define CALL 0x80000001UL
-#define RECEIVE 0x80000002UL
+#define RECEIVE_EVENT 0x80000006UL
 #define PAYLOAD 0x80000003UL
 #define REPLY 0x80000004UL
 #define OPERATION 0x80000600UL
 
 struct Message { word sender, operation, args[6]; };
+struct IpcEvent { word kind, id, result; struct Message message; };
+_Static_assert(sizeof(struct IpcEvent) == 44, "RV32 event ABI");
 static word pids[CLIENTS];
 static word requests[CLIENTS];
 static word siginfo[32];
@@ -86,8 +88,11 @@ __attribute__((noreturn)) void _start(void) {
     for (word round = 0; round < ROUNDS; ++round) {
         word seen = 0;
         for (word received = 0; received < CLIENTS; ++received) {
-            struct Message message;
-            word id = sc(RECEIVE, (word)&message, 0, 0, 0, 0);
+            struct IpcEvent event;
+            check(sc(RECEIVE_EVENT, (word)&event, 0, 0, 0, 0) == 0);
+            check(event.kind == 0);
+            word id = event.id;
+            struct Message message = event.message;
             check((long)id > 0 && id > previous_id);
             previous_id = id;
             word index = message.args[0];

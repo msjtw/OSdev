@@ -75,23 +75,23 @@ fn failure_leaves_pending_work_and_dead_destination_can_be_disabled() {
 #[test]
 fn collecting_acknowledgements_does_not_accumulate_completed_inbox_entries() {
     let mut poll = poll::PollState::default();
-    let mut inbox = ipc::Inbox::default();
+    let mut inbox = ipc::IpcState::default();
     let mut ids = structures::Counter::new();
     poll.configure(7);
     for _ in 0..1000 {
         poll.tick();
-        let id = inbox
+        let id = inbox.inbox
             .push(&mut ids, 0, abi::Message::default(), None)
             .unwrap();
         poll.sent(id);
-        assert_eq!(inbox.mark_request_delivered(), Some(id));
-        let request = inbox.get_mut(id).unwrap();
+        assert_eq!(deliver_event(&mut inbox), Some(id));
+        let request = inbox.inbox.get_mut(id).unwrap();
         request.state = ipc::RequestState::Completed;
         request.result = Some(0);
-        let reply = inbox.remove(id).unwrap();
+        let reply = inbox.inbox.remove(id).unwrap();
         assert_eq!(reply.result, Some(0));
         poll.acknowledge(id);
-        assert!(inbox.get(id).is_none());
+        assert!(inbox.inbox.get(id).is_none());
         assert_eq!(poll.outstanding(), None);
     }
 }
@@ -99,20 +99,28 @@ fn collecting_acknowledgements_does_not_accumulate_completed_inbox_entries() {
 #[test]
 fn inbox_allocation_failure_can_retry_without_another_tick() {
     let mut poll = poll::PollState::default();
-    let mut inbox = ipc::Inbox::default();
+    let mut inbox = ipc::IpcState::default();
     let mut ids = structures::Counter::new();
     poll.configure(7);
     poll.tick();
     FAIL.with(|flag| flag.set(true));
-    let result = inbox.push(&mut ids, 0, abi::Message::default(), None);
+    let result = inbox.inbox.push(&mut ids, 0, abi::Message::default(), None);
     FAIL.with(|flag| flag.set(false));
     assert!(matches!(result, Err(errno::Errno::ENOMEM)));
     assert_eq!(poll.ready(), Some(7));
-    assert!(inbox.get_pending_request().is_none());
-    let id = inbox
+    assert!(inbox.get_pending_event().is_none());
+    let id = inbox.inbox
         .push(&mut ids, 0, abi::Message::default(), None)
         .unwrap();
     poll.sent(id);
     assert_eq!(poll.outstanding(), Some(id));
     assert_eq!(poll.ready(), None);
+}
+
+// Simulate the successful copy-out commit through the unified event API.
+fn deliver_event(state: &mut ipc::IpcState) -> Option<usize> {
+    let event = state.get_pending_event()?;
+    assert_eq!(event.kind, abi::IPC_EVENT_REQUEST);
+    state.mark_event_delivered(event);
+    Some(event.id)
 }

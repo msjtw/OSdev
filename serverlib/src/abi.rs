@@ -3,8 +3,7 @@ pub const CUSTOM_OPERATION_BIT: usize = 1usize << (usize::BITS - 1);
 
 // send a request and wait for its completion
 pub const SYS_IPC_CALL: usize = CUSTOM_SYSCALL_BIT | 1;
-// receive the next inbound request
-pub const SYS_IPC_RECEIVE: usize = CUSTOM_SYSCALL_BIT | 2;
+// CUSTOM_SYSCALL_BIT | 2 is retired (former request-only receive).
 // copy payload bytes from an inbound request
 pub const SYS_IPC_READ_PAYLOAD: usize = CUSTOM_SYSCALL_BIT | 3;
 // complete an inbound request, optionally with payload bytes

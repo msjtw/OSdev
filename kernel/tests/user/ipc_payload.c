@@ -4,13 +4,15 @@ typedef unsigned char byte;
 
 enum { READ = 63, WRITE = 64 };
 #define CALL 0x80000001UL
-#define RECEIVE 0x80000002UL
+#define RECEIVE_EVENT 0x80000006UL
 #define PAYLOAD 0x80000003UL
 #define REPLY 0x80000004UL
 #define CUSTOM 0x80001234UL
 #define LENGTH 8197UL
 
 struct Message { word sender, operation, args[6]; };
+struct IpcEvent { word kind, id, result; struct Message message; };
+_Static_assert(sizeof(struct IpcEvent) == 44, "RV32 event ABI");
 static byte input[16384] __attribute__((aligned(4096)));
 static byte output[16384] __attribute__((aligned(4096)));
 static byte scratch[16384] __attribute__((aligned(4096)));
@@ -48,7 +50,11 @@ static word call(word server, word operation, word buffer, word length) {
 }
 
 static word receive(word client, word operation) {
-    word id = sc(RECEIVE, (word)&incoming, 0, 0, 0, 0);
+    struct IpcEvent event;
+    expect(sc(RECEIVE_EVENT, (word)&event, 0, 0, 0, 0), 0);
+    expect(event.kind, 0);
+    incoming = event.message;
+    word id = event.id;
     if ((long)id <= 0) leave(1);
     expect(incoming.sender, client);
     expect(incoming.operation, operation);

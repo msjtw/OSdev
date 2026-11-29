@@ -28,13 +28,6 @@ pub fn sys_ipc_receive_event(proc: &mut Process) {
     };
 }
 
-pub fn sys_ipc_receive(proc: &mut Process) {
-    proc.trapframe.a0 = match ipc::transport::serv_receive(proc, proc.trapframe.a0) {
-        Ok(id) => id,
-        Err(error) => error.into(),
-    };
-}
-
 pub fn sys_ipc_call(proc: &mut Process) {
     let destination = proc.trapframe.a0;
     let message =

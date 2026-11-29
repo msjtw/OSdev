@@ -364,7 +364,9 @@ fn pattern(index: usize, round: usize) -> u8 {
 fn ipc_server() -> ! {
     let mut previous_id = None;
     for round in 0..ROUNDS {
-        let request = transport::receive().unwrap();
+        let ipc::Event::Request(request) = transport::receive_event().unwrap() else {
+            panic!("unexpected completion in request handler");
+        };
         assert_ne!(Some(request.id), previous_id);
         previous_id = Some(request.id);
         let message = request.message;

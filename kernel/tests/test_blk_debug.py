@@ -111,7 +111,7 @@ class Receive(gdb.Breakpoint):
                 self.proc, self.item = proc, item
                 return True
         return False
-receive = Receive("main::ipc::transport::serv_receive")
+receive = Receive("main::ipc::transport::serv_receive_event")
 end
 continue
 python

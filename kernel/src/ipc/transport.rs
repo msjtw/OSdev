@@ -259,32 +259,6 @@ pub fn user_call(proc: &mut Process, destination: usize, message: Message) -> Re
     }
 }
 
-// Wait interruptibly for a request and mark it delivered only after successful copy-out.
-pub fn serv_receive(proc: &mut Process, message_out: usize) -> Result<usize, Errno> {
-    loop {
-        let kernel = KERNEL.get().unwrap().lock();
-        if signals::has_interrupting_pending(proc) {
-            return Err(Errno::EINTR);
-        }
-        if let Some((id, message)) = proc
-            .ipc
-            .inbox
-            .get_pending_request()
-            .map(|request| (request.id, request.message))
-        {
-            copy_out(&mut proc.pagetable, message_out, message).map_err(|_| Errno::EFAULT)?;
-            proc.ipc.inbox.mark_request_delivered();
-            return Ok(id);
-        }
-
-        unsafe { proc.lock.lock_manual() };
-        proc.sleep_channel = Some(channel(proc));
-        proc.state = ProcState::Sleeping;
-        drop(kernel);
-        unsafe { proc.sleep_locked() };
-    }
-}
-
 // Submit user work without waiting, reserving completion storage before publishing it.
 pub fn user_submit(
     proc: &mut Process,
