@@ -37,7 +37,7 @@ fn run(args: Args) -> ! {
         .unwrap_or_else(|_| syscall::exit(runtime::EXIT_FAILURE));
     let mut service = Service::new(device).unwrap_or_else(|_| syscall::exit(runtime::EXIT_FAILURE));
     loop {
-        let request = match transport::receive_event() {
+        let request = match transport::receive() {
             Ok(ipc::Event::Request(request)) => request,
             Ok(ipc::Event::Completion { .. }) => syscall::exit(runtime::EXIT_FAILURE),
             Err(Error::EINTR) => continue,

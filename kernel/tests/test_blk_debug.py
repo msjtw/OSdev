@@ -42,7 +42,7 @@ class Cancel(gdb.Breakpoint):
         return (int(proc.dereference()["fs_caller"]) == 0
                 and int(proc.dereference()["id"]) != 0
                 and "Some" in str(proc.dereference()["ipc"]["pending_call"]))
-checkpoint = Cancel("src/ipc/transport.rs:90")
+checkpoint = Cancel("KERNEL_WAIT_CHECKPOINT")
 end
 continue
 python
@@ -68,7 +68,7 @@ value = int(signal_field) | (1 << (SIGNAL_NUMBER - 1))
 gdb.selected_inferior().write_memory(int(signal_field.address), value.to_bytes(8, "little"))
 checkpoint.delete()
 end
-break main::ipc::transport::cancel_call
+break main::ipc::transport::user::cancel_call
 continue
 finish
 python
@@ -78,6 +78,10 @@ print("BLK030_LIVE_CANCELLED")
 end
 """
     commands = commands.replace("SIGNAL_NUMBER", str(signal))
+    source = ROOT / "src/ipc/transport/kernel.rs"
+    wait_line = next(i for i, line in enumerate(source.read_text().splitlines(), 1)
+                     if "proc.state = ProcState::Sleeping;" in line)
+    commands = commands.replace("KERNEL_WAIT_CHECKPOINT", f"{source}:{wait_line}")
     guest = "/blk-cancel"
     if signal == 9:
         guest += "; test \"$?\" -eq 137"
@@ -111,7 +115,7 @@ class Receive(gdb.Breakpoint):
                 self.proc, self.item = proc, item
                 return True
         return False
-receive = Receive("main::ipc::transport::serv_receive_event")
+receive = Receive("main::ipc::transport::server::receive")
 end
 continue
 python
@@ -136,7 +140,7 @@ class Reply(gdb.Breakpoint):
     def stop(self):
         return (int(gdb.parse_and_eval("proc")) == int(blkproc)
                 and int(gdb.parse_and_eval("id")) == request_id)
-reply = Reply("main::ipc::transport::serv_reply")
+reply = Reply("main::ipc::transport::server::reply")
 def current():
     return next(r for r in entries(blkproc) if int(r["id"]) == request_id)
 def issue(operation, index=0, payload=None):
@@ -213,7 +217,7 @@ class Periodic(gdb.Breakpoint):
         return ((submissions() - before_periodic) % 65536 >= 2
                 and word(used + 2, 2) == submissions()
                 and word(workspace + 216, 2) == submissions())
-periodic = Periodic("main::ipc::transport::serv_reply")
+periodic = Periodic("main::ipc::transport::server::reply")
 gdb.execute("continue")
 print("BLK030_PERIODIC_FLUSH_COMPLETE")
 periodic.delete()

@@ -8,6 +8,18 @@ import pytest
 pytestmark = pytest.mark.qemu
 
 
+def test_initial_shell_has_working_directory(qemu):
+    initial = qemu.run("printf 'PWD=<%s>\\n' \"$PWD\"; pwd")
+    assert initial.status == 0
+    assert re.search(r"(?m)^PWD=</>\r?$", initial.output), initial.output
+    assert re.search(r"(?m)^/\r?$", initial.output), initial.output
+
+    changed = qemu.run("cd /proc && printf 'PWD=<%s>\\n' \"$PWD\" && pwd")
+    assert changed.status == 0
+    assert re.search(r"(?m)^PWD=</proc>\r?$", changed.output), changed.output
+    assert re.search(r"(?m)^/proc\r?$", changed.output), changed.output
+
+
 def test_chdir_updates_relative_path_resolution(qemu):
     assert qemu.run("cd /bin").status == 0
 

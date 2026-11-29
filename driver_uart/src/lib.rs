@@ -11,7 +11,7 @@ use serverlib::{
 pub mod service;
 pub mod uart;
 
-/// Validate stamped sender identity before any operation state or hardware access.
+// Validate stamped sender identity before any operation state or hardware access.
 pub(crate) fn authorize(message: &Message, tty_pid: Option<usize>) -> Result<()> {
     if message.operation == serverlib::uart::POLL {
         return if message.sender == KERNEL_SENDER_ID {
@@ -27,7 +27,7 @@ pub(crate) fn authorize(message: &Message, tty_pid: Option<usize>) -> Result<()>
     }
 }
 
-/// Drain currently available bytes, reserving before consuming and returning partial progress.
+// Drain currently available bytes, reserving before consuming and returning partial progress.
 pub(crate) fn drain(uart: &uart::Uart, count: usize, buffer: &mut Vec<u8>) -> Result<usize> {
     buffer.clear();
     while buffer.len() < count && uart.data_ready() {

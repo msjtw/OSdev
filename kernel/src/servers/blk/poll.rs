@@ -44,12 +44,12 @@ pub fn service() {
         return;
     }
     if let Some(id) = kernel.blk_poll.outstanding() {
-        if let Some((result, _)) = ipc::transport::kernel_read_reply(&mut kernel, pid, id) {
+        if let Some(reply) = ipc::transport::kernel::take_reply(&mut kernel, pid, id) {
             // Acknowledgement permits another poll even if DMA is still busy.
             kernel.blk_poll.acknowledge(id);
-            if result != 0 {
+            if reply.result != 0 {
                 kernel.blk_poll.disable();
-                crate::log::error!("BLK poll acknowledgement failed: {:#x}", result);
+                crate::log::error!("BLK poll acknowledgement failed: {:#x}", reply.result);
                 return;
             }
         }
@@ -61,7 +61,7 @@ pub fn service() {
             ..Message::default()
         };
         // Failure retains both pending work and its flush deadline.
-        if let Ok(Some(id)) = ipc::transport::kernel_send(&mut kernel, destination, message, None) {
+        if let Ok(Some(id)) = ipc::transport::kernel::send(&mut kernel, destination, message, None) {
             kernel.blk_poll.sent(id);
         }
     }

@@ -5,7 +5,7 @@ typedef unsigned char byte;
 #define CLIENTS CASE
 #define ROUNDS 3
 #define CALL 0x80000001UL
-#define RECEIVE_EVENT 0x80000006UL
+#define RECEIVE 0x80000006UL
 #define PAYLOAD 0x80000003UL
 #define REPLY 0x80000004UL
 #define OPERATION 0x80000600UL
@@ -89,7 +89,7 @@ __attribute__((noreturn)) void _start(void) {
         word seen = 0;
         for (word received = 0; received < CLIENTS; ++received) {
             struct IpcEvent event;
-            check(sc(RECEIVE_EVENT, (word)&event, 0, 0, 0, 0) == 0);
+            check(sc(RECEIVE, (word)&event, 0, 0, 0, 0) == 0);
             check(event.kind == 0);
             word id = event.id;
             struct Message message = event.message;

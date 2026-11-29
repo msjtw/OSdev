@@ -4,7 +4,7 @@ typedef unsigned char byte;
 
 enum { READ = 63, WRITE = 64 };
 #define CALL 0x80000001UL
-#define RECEIVE_EVENT 0x80000006UL
+#define RECEIVE 0x80000006UL
 #define PAYLOAD 0x80000003UL
 #define REPLY 0x80000004UL
 #define CUSTOM 0x80001234UL
@@ -51,7 +51,7 @@ static word call(word server, word operation, word buffer, word length) {
 
 static word receive(word client, word operation) {
     struct IpcEvent event;
-    expect(sc(RECEIVE_EVENT, (word)&event, 0, 0, 0, 0), 0);
+    expect(sc(RECEIVE, (word)&event, 0, 0, 0, 0), 0);
     expect(event.kind, 0);
     incoming = event.message;
     word id = event.id;

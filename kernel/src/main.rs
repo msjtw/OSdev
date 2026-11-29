@@ -237,7 +237,11 @@ fn init_bootstrap() -> ! {
         .destination()
         .expect("BLK not configured");
     fs::mount_root(proc, blk_pid).expect("ext4 root mount failed");
-    proc.kexec(String::from("/bin/busybox"), vec!["busybox", "sh", "-i"])
+    proc.kexec_with_env(
+        String::from("/bin/busybox"),
+        vec!["busybox", "sh", "-i"],
+        &["PWD=/"],
+    )
         .expect("failed to exec busybox");
     process::return_to_user(proc)
 }

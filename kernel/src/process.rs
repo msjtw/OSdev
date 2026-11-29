@@ -346,10 +346,14 @@ impl Process {
     }
 
     pub fn kexec(&mut self, path: String, argv: Vec<&str>) -> Result<(), Errno> {
+        self.kexec_with_env(path, argv, &[])
+    }
+
+    pub fn kexec_with_env(&mut self, path: String, argv: Vec<&str>, env: &[&str]) -> Result<(), Errno> {
         Self::check_exec_args(&argv)?;
         let path = crate::vfs::resolve_path(self.cwd.as_deref().unwrap_or("/"), &path)?;
         let img = crate::fs::with_process(self, || crate::vfs::read_all(&path))?;
-        self.kexec_bytes(&img, argv)
+        self.kexec_bytes_with_env(&img, argv, env)
     }
 
     fn check_exec_args(argv: &[&str]) -> Result<(), Errno> {
@@ -364,7 +368,12 @@ impl Process {
 
     // Shared ELF/stack loading for filesystem exec and embedded bootstrap images.
     pub fn kexec_bytes(&mut self, img: &[u8], argv: Vec<&str>) -> Result<(), Errno> {
+        self.kexec_bytes_with_env(img, argv, &[])
+    }
+
+    fn kexec_bytes_with_env(&mut self, img: &[u8], argv: Vec<&str>, env: &[&str]) -> Result<(), Errno> {
         Self::check_exec_args(&argv)?;
+        Self::check_exec_args(env)?;
         let entry = elf::get_elf_entry(img).map_err(|_| Errno::ENOEXEC)?;
 
         let mut pagetree = Uvm::new().map_err(|_| Errno::ENOMEM)?;
@@ -413,7 +422,7 @@ impl Process {
         //     ...
         //     argv[argc - 1]
         //     NULL
-        //     envp[] (NULL)
+        //     envp[]
         //     NULL
         //     auxv (NULL)
 
@@ -452,13 +461,24 @@ impl Process {
         // copied arguments in reverse
         arg_ptrs.reverse();
 
-        // We have no environment, but musl needs AT_PAGESZ from auxv.
+        let mut env_ptrs = Vec::with_capacity(env.len());
+        for value in env {
+            let bytes = value.as_bytes();
+            let size = bytes.len().checked_add(1).ok_or(Errno::E2BIG)?;
+            sp = sp.checked_sub(size).filter(|&addr| addr >= stack_base).ok_or(Errno::E2BIG)?;
+            copy_out_cont(&mut pagetree, sp, bytes).map_err(|_| Errno::E2BIG)?;
+            copy_out(&mut pagetree, sp + bytes.len(), 0u8).map_err(|_| Errno::E2BIG)?;
+            env_ptrs.push(sp);
+        }
+
+        // musl needs AT_PAGESZ from auxv.
         let argc = argv.len();
         let word_size = size_of::<usize>();
 
         // check for space
-        // argc, argv[], argv NULL, envp NULL, AT_PAGESZ, and AT_NULL.
+        // argc, argv[], argv NULL, envp[], envp NULL, AT_PAGESZ, and AT_NULL.
         let left_to_write = argc.checked_add(7)
+            .and_then(|words| words.checked_add(env.len()))
             .and_then(|words| words.checked_mul(word_size)).ok_or(Errno::E2BIG)?;
         let final_sp = sp.checked_sub(left_to_write).ok_or(Errno::E2BIG)? & !0xf;
         if final_sp < stack_base {
@@ -478,9 +498,14 @@ impl Process {
         copy_out(&mut pagetree, sp, PAGESIZE).map_err(|_| Errno::E2BIG)?;
         sp -= word_size;
         copy_out(&mut pagetree, sp, 6usize).map_err(|_| Errno::E2BIG)?;
-        // empty envp and argv terminator
+        // envp terminator and environment pointers in reverse
         sp -= word_size;
         copy_out(&mut pagetree, sp, 0usize).map_err(|_| Errno::E2BIG)?;
+        for &env_ptr in env_ptrs.iter().rev() {
+            sp -= word_size;
+            copy_out(&mut pagetree, sp, env_ptr).map_err(|_| Errno::E2BIG)?;
+        }
+        // argv terminator
         sp -= word_size;
         copy_out(&mut pagetree, sp, 0usize).map_err(|_| Errno::E2BIG)?;
         // argv pointers in reverse
@@ -495,7 +520,7 @@ impl Process {
         // clean old ipc submissions
         if !self.ipc.outbox.is_empty() {
             let mut kernel = KERNEL.get().unwrap().lock();
-            ipc::transport::cancel_outbox(&mut kernel, self);
+            ipc::transport::user::cancel_outbox(&mut kernel, self);
         }
         self.pagetable = pagetree;
         self.pagetable.heap_base = heap_base;
@@ -536,8 +561,8 @@ impl Process {
 
         {
             let mut kernel = KERNEL.get().unwrap().lock();
-            ipc::transport::cancel_call(&mut kernel, self);
-            ipc::transport::cancel_outbox(&mut kernel, self);
+            ipc::transport::user::cancel_call(&mut kernel, self);
+            ipc::transport::user::cancel_outbox(&mut kernel, self);
         }
 
         // Close before taking exit locks

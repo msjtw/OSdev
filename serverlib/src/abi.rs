@@ -8,10 +8,10 @@ pub const SYS_IPC_CALL: usize = CUSTOM_SYSCALL_BIT | 1;
 pub const SYS_IPC_READ_PAYLOAD: usize = CUSTOM_SYSCALL_BIT | 3;
 // complete an inbound request, optionally with payload bytes
 pub const SYS_IPC_REPLY: usize = CUSTOM_SYSCALL_BIT | 4;
-// submit an asynchronous request
-pub const SYS_IPC_SUBMIT: usize = CUSTOM_SYSCALL_BIT | 5;
+// send an asynchronous request; receive later returns its completion event
+pub const SYS_IPC_SEND: usize = CUSTOM_SYSCALL_BIT | 5;
 // receive an inbound request or an asynchronous completion
-pub const SYS_IPC_RECEIVE_EVENT: usize = CUSTOM_SYSCALL_BIT | 6;
+pub const SYS_IPC_RECEIVE: usize = CUSTOM_SYSCALL_BIT | 6;
 // cancel an outstanding outgoing operation
 pub const SYS_IPC_CANCEL: usize = CUSTOM_SYSCALL_BIT | 7;
 

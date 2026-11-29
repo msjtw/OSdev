@@ -36,7 +36,7 @@ fn decode(raw: usize) -> Result<usize, Errno> {
 
 impl Client {
     pub fn open(proc: &mut Process, pid: usize) -> Result<Self, Errno> {
-        let (raw, data, copied) = ipc::transport::kernel_call(
+        let reply = ipc::transport::kernel::call(
             proc,
             pid,
             Message {
@@ -46,10 +46,10 @@ impl Client {
             },
             Some(buffer(blk::Geometry::SIZE)?),
         )?;
-        if decode(raw)? != 0 || copied != blk::Geometry::SIZE {
+        if decode(reply.result)? != 0 || reply.reply_length != blk::Geometry::SIZE {
             return Err(Errno::EIO);
         }
-        let data = data.ok_or(Errno::EIO)?;
+        let data = reply.data.ok_or(Errno::EIO)?;
         let geometry = blk::Geometry::from_bytes(&data).map_err(|_| Errno::EIO)?;
         if geometry.block_size < 512
             || !geometry.block_size.is_power_of_two()
@@ -86,12 +86,12 @@ impl Client {
 
     pub fn read(&self, proc: &mut Process, index: u64, output: &mut [u8]) -> Result<(), Errno> {
         let message = self.request(index, output.len(), blk::READ_BLOCK)?;
-        let (raw, data, copied) =
-            ipc::transport::kernel_call(proc, self.pid, message, Some(buffer(output.len())?))?;
-        if decode(raw)? != output.len() || copied != output.len() {
+        let reply =
+            ipc::transport::kernel::call(proc, self.pid, message, Some(buffer(output.len())?))?;
+        if decode(reply.result)? != output.len() || reply.reply_length != output.len() {
             return Err(Errno::EIO);
         }
-        let data = data.ok_or(Errno::EIO)?;
+        let data = reply.data.ok_or(Errno::EIO)?;
         if data.len() != output.len() {
             return Err(Errno::EIO);
         }
@@ -104,15 +104,15 @@ impl Client {
         let message = self.request(index, input.len(), blk::WRITE_BLOCK)?;
         let mut data = buffer(input.len())?;
         data.copy_from_slice(input);
-        let (raw, _, copied) = ipc::transport::kernel_call(proc, self.pid, message, Some(data))?;
-        if decode(raw)? != input.len() || copied != 0 {
+        let reply = ipc::transport::kernel::call(proc, self.pid, message, Some(data))?;
+        if decode(reply.result)? != input.len() || reply.reply_length != 0 {
             return Err(Errno::EIO);
         }
         Ok(())
     }
 
     pub fn flush(&self, proc: &mut Process) -> Result<(), Errno> {
-        let (raw, data, copied) = ipc::transport::kernel_call(
+        let reply = ipc::transport::kernel::call(
             proc,
             self.pid,
             Message {
@@ -121,7 +121,7 @@ impl Client {
             },
             None,
         )?;
-        if decode(raw)? != 0 || copied != 0 || data.is_some() {
+        if decode(reply.result)? != 0 || reply.reply_length != 0 || reply.data.is_some() {
             return Err(Errno::EIO);
         }
         Ok(())

@@ -1,5 +1,5 @@
     .equ IPC_CALL, 0x80000001
-    .equ IPC_RECEIVE_EVENT, 0x80000006
+    .equ IPC_RECEIVE, 0x80000006
     .equ IPC_REPLY, 0x80000004
 
     .section .text
@@ -44,7 +44,7 @@ _start:
 #endif
 #else
     la a0, incoming
-    li a7, IPC_RECEIVE_EVENT
+    li a7, IPC_RECEIVE
     ecall
     bnez a0, failed
     la t0, incoming
@@ -83,7 +83,7 @@ _start:
 #if CASE != 6
     /* Receiving B proves the first wait ended and the caller started a new one. */
     la a0, incoming
-    li a7, IPC_RECEIVE_EVENT
+    li a7, IPC_RECEIVE
     ecall
     bnez a0, failed
     la t0, incoming
@@ -197,7 +197,7 @@ client:
 #endif
 #if CASE == 2
     la a0, incoming
-    li a7, IPC_RECEIVE_EVENT
+    li a7, IPC_RECEIVE
     ecall
 #else
     mv a0, s0

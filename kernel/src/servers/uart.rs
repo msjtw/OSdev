@@ -40,11 +40,11 @@ pub fn service() {
         return;
     }
     if let Some(id) = kernel.uart_poll.outstanding() {
-        if let Some((result, _)) = ipc::transport::kernel_read_reply(&mut kernel, pid, id) {
+        if let Some(reply) = ipc::transport::kernel::take_reply(&mut kernel, pid, id) {
             kernel.uart_poll.acknowledge(id);
-            if result != 0 {
+            if reply.result != 0 {
                 kernel.uart_poll.disable();
-                crate::log::error!("UART poll acknowledgement failed: {:#x}", result);
+                crate::log::error!("UART poll acknowledgement failed: {:#x}", reply.result);
                 return;
             }
         }
@@ -55,7 +55,7 @@ pub fn service() {
             ..Message::default()
         };
         // Failure leaves state.pending set for another scheduler iteration.
-        if let Ok(Some(id)) = ipc::transport::kernel_send(&mut kernel, destination, message, None) {
+        if let Ok(Some(id)) = ipc::transport::kernel::send(&mut kernel, destination, message, None) {
             kernel.uart_poll.sent(id);
         }
     }

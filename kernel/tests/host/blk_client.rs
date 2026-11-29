@@ -99,19 +99,31 @@ mod ipc {
     }
 
     pub mod transport {
-        use super::{NEXT, Reply};
-        use crate::{abi::Message, errno::Errno, process::Process};
+        pub mod kernel {
+            use super::super::NEXT;
+            use crate::{abi::Message, errno::Errno, process::Process};
 
-        pub fn kernel_call(
-            _: &mut Process, pid: usize, message: Message, _: Option<Vec<u8>>,
-        ) -> Result<Reply, Errno> {
-            assert_eq!(pid, 19);
-            NEXT.with(|next| {
-                let (operation, args, reply) = next.borrow_mut().take().expect("unexpected IPC");
-                assert_eq!(message.operation, operation);
-                assert_eq!(message.args, args);
-                Ok(reply)
-            })
+            pub struct KernelReply {
+                pub result: usize,
+                pub data: Option<Vec<u8>>,
+                pub reply_length: usize,
+            }
+
+            pub fn call(
+                _: &mut Process, pid: usize, message: Message, _: Option<Vec<u8>>,
+            ) -> Result<KernelReply, Errno> {
+                assert_eq!(pid, 19);
+                NEXT.with(|next| {
+                    let (operation, args, reply) = next.borrow_mut().take().expect("unexpected IPC");
+                    assert_eq!(message.operation, operation);
+                    assert_eq!(message.args, args);
+                    Ok(KernelReply {
+                        result: reply.0,
+                        data: reply.1,
+                        reply_length: reply.2,
+                    })
+                })
+            }
         }
     }
 }

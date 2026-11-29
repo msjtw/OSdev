@@ -49,14 +49,14 @@ fn run(args: Args) -> ! {
     loop {
         // Only the boot-assigned terminal owns automatic hardware input.
         if retry_input && terminal.session_id.is_some() {
-            match uart.start_input(|pid, message| unsafe { transport::submit(pid, message) }) {
+            match uart.start_input(|pid, message| unsafe { transport::send(pid, message) }) {
                 Ok(()) | Err(Error::ENOMEM) => {}
                 Err(_) => syscall::exit(runtime::EXIT_FAILURE),
             }
         }
         let mut retry_output = true;
         let mut settings_reply = None;
-        match transport::receive_event() {
+        match transport::receive() {
             Ok(ipc::Event::Request(request)) => {
                 retry_input = true;
                 settings_reply = handle_request(&mut terminal, &mut reads, &mut uart, request);
@@ -107,7 +107,7 @@ fn run(args: Args) -> ! {
         if retry_output
             && uart
                 .pump(
-                    |pid, message| unsafe { transport::submit(pid, message) },
+                    |pid, message| unsafe { transport::send(pid, message) },
                     |id, result| transport::reply(id, result, None),
                 )
                 .is_err()

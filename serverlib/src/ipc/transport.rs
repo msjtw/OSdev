@@ -10,20 +10,20 @@ pub fn cancel(id: usize) -> Result<()> {
     decode(unsafe { syscall(abi::SYS_IPC_CANCEL, [id, 0, 0, 0, 0, 0]) }).map(|_| ())
 }
 
-pub unsafe fn submit(destination: usize, message: &Message) -> Result<usize> {
+pub unsafe fn send(destination: usize, message: &Message) -> Result<usize> {
     decode(unsafe {
         syscall(
-            abi::SYS_IPC_SUBMIT,
+            abi::SYS_IPC_SEND,
             [destination, message as *const Message as usize, 0, 0, 0, 0],
         )
     })
 }
 
-pub fn receive_event() -> Result<Event> {
+pub fn receive() -> Result<Event> {
     let mut event = abi::IpcEvent::default();
     decode(unsafe {
         syscall(
-            abi::SYS_IPC_RECEIVE_EVENT,
+            abi::SYS_IPC_RECEIVE,
             [&mut event as *mut abi::IpcEvent as usize, 0, 0, 0, 0, 0],
         )
     })?;

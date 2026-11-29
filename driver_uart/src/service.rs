@@ -28,7 +28,6 @@ pub struct Service {
 }
 
 impl Service {
-    /// Create the actual UART service with its optional configured TTY peer.
     pub fn new(tty_pid: Option<usize>) -> Self {
         Self {
             tty_pid,

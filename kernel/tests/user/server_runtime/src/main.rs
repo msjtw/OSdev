@@ -82,7 +82,7 @@ fn run(args: Args) -> ! {
 }
 
 fn self_request(id: usize) {
-    match transport::receive_event().unwrap() {
+    match transport::receive().unwrap() {
         ipc::Event::Request(request) => assert_eq!(request.id, id),
         _ => panic!("expected request"),
     }
@@ -106,9 +106,9 @@ fn test_async() -> ! {
     let pid = pid();
     let mut bytes = *b"abcdefgh";
     let message = Message { operation: ECHO, args: [0, bytes.as_mut_ptr() as usize, bytes.len(), 0, 0, 0], ..Message::default() };
-    let cancelled = unsafe { transport::submit(pid, &message) }.unwrap();
+    let cancelled = unsafe { transport::send(pid, &message) }.unwrap();
     transport::cancel(cancelled).unwrap();
-    let id = unsafe { transport::submit(pid, &message) }.unwrap();
+    let id = unsafe { transport::send(pid, &message) }.unwrap();
     self_request(id);
     let mut copy = [0; 8];
     assert_eq!(transport::read_payload(id, 0, &mut copy), Ok(8));
@@ -116,29 +116,29 @@ fn test_async() -> ! {
     transport::cancel(id).unwrap();
     assert_eq!(transport::read_payload(id, 0, &mut copy), Err(Error::ESRCH));
     transport::reply(id, Ok(4), Some(b"late")).unwrap();
-    let fresh = unsafe { transport::submit(pid, &message) }.unwrap();
+    let fresh = unsafe { transport::send(pid, &message) }.unwrap();
     self_request(fresh);
     transport::reply(id, Ok(4), Some(b"late")).unwrap();
     transport::reply(fresh, Ok(4), Some(b"done")).unwrap();
-    let raw = unsafe { syscall::syscall(serverlib::abi::SYS_IPC_RECEIVE_EVENT, [usize::MAX, 0, 0, 0, 0, 0]) };
+    let raw = unsafe { syscall::syscall(serverlib::abi::SYS_IPC_RECEIVE, [usize::MAX, 0, 0, 0, 0, 0]) };
     assert_eq!(raw, Error::EFAULT.into_raw());
-    assert_eq!(transport::receive_event(), Ok(ipc::Event::Completion { id: fresh, result: Ok(4) }));
+    assert_eq!(transport::receive(), Ok(ipc::Event::Completion { id: fresh, result: Ok(4) }));
     assert_eq!(&bytes, b"doneefgh"); // Neither stale reply wrote "late".
     assert_eq!(transport::cancel(fresh), Err(Error::ESRCH));
-    let id = unsafe { transport::submit(pid, &message) }.unwrap();
+    let id = unsafe { transport::send(pid, &message) }.unwrap();
     self_request(id);
     transport::reply(id, Ok(0), None).unwrap();
     transport::cancel(id).unwrap(); // Completed but not yet consumed.
-    let missing = unsafe { transport::submit(usize::MAX, &message) }.unwrap();
+    let missing = unsafe { transport::send(usize::MAX, &message) }.unwrap();
     transport::cancel(missing).unwrap();
-    let first = unsafe { transport::submit(pid, &Message::default()) }.unwrap();
-    let second = unsafe { transport::submit(pid, &Message::default()) }.unwrap();
+    let first = unsafe { transport::send(pid, &Message::default()) }.unwrap();
+    let second = unsafe { transport::send(pid, &Message::default()) }.unwrap();
     self_request(first);
     self_request(second);
     transport::cancel(first).unwrap();
     transport::reply(first, Ok(0), None).unwrap();
     transport::reply(second, Err(Error::EINTR), None).unwrap();
-    assert_eq!(transport::receive_event(), Ok(ipc::Event::Completion {
+    assert_eq!(transport::receive(), Ok(ipc::Event::Completion {
         id: second, result: Err(Error::EINTR),
     }));
 
@@ -146,12 +146,12 @@ fn test_async() -> ! {
     let child = unsafe { syscall::syscall(220, [17, 0, 0, 0, 0, 0]) };
     assert!((child as isize) >= 0);
     if child == 0 {
-        unsafe { transport::submit(pid, &message) }.unwrap();
+        unsafe { transport::send(pid, &message) }.unwrap();
         syscall::exit(0);
     }
     let mut info = [0usize; 32];
     assert_eq!(unsafe { syscall::syscall(95, [0, 0, info.as_mut_ptr() as usize, 4, 0, 0]) }, 0);
-    let id = unsafe { transport::submit(pid, &message) }.unwrap();
+    let id = unsafe { transport::send(pid, &message) }.unwrap();
     self_request(id);
     transport::cancel(id).unwrap();
     stdout(b"ASYNC_OK\n");
@@ -160,12 +160,12 @@ fn test_async() -> ! {
 
 fn test_async_exec() -> ! {
     let pid = pid();
-    let id = unsafe { transport::submit(pid, &Message::default()) }.unwrap();
+    let id = unsafe { transport::send(pid, &Message::default()) }.unwrap();
     let bad_argv = [c"/lorem.txt".as_ptr() as usize, 0];
     let raw = unsafe { syscall::syscall(221, [bad_argv[0], bad_argv.as_ptr() as usize, 0, 0, 0, 0]) };
     assert_eq!(raw, Error::from_code(8).unwrap().into_raw());
     transport::cancel(id).unwrap(); // Failed exec must not cancel it.
-    let id = unsafe { transport::submit(pid, &Message::default()) }.unwrap();
+    let id = unsafe { transport::send(pid, &Message::default()) }.unwrap();
     let text = alloc::ffi::CString::new(alloc::format!("{id}")).unwrap();
     let argv = [c"/runtime-test".as_ptr(), c"after-async-exec".as_ptr(), text.as_ptr(), core::ptr::null()];
     unsafe { syscall::syscall(221, [argv[0] as usize, argv.as_ptr() as usize, 0, 0, 0, 0]) };
@@ -179,7 +179,7 @@ fn control(parent: usize) {
 }
 
 fn incoming() -> ipc::Request {
-    match transport::receive_event().unwrap() {
+    match transport::receive().unwrap() {
         ipc::Event::Request(request) => request,
         _ => panic!("expected incoming request"),
     }
@@ -201,17 +201,17 @@ fn test_async_cross() -> ! {
             args: [0, bytes.as_mut_ptr() as usize, bytes.len(), 0, 0, 0],
             ..Message::default()
         };
-        let id = unsafe { transport::submit(parent, &message) }.unwrap();
-        assert_eq!(transport::receive_event(), Ok(ipc::Event::Completion { id, result: Ok(4) }));
+        let id = unsafe { transport::send(parent, &message) }.unwrap();
+        assert_eq!(transport::receive(), Ok(ipc::Event::Completion { id, result: Ok(4) }));
         assert_eq!(&bytes, b"doneefgh");
 
-        let id = unsafe { transport::submit(parent, &message) }.unwrap();
+        let id = unsafe { transport::send(parent, &message) }.unwrap();
         control(parent); // Parent has delivered the submission.
         transport::cancel(id).unwrap();
         control(parent); // Parent now attempts stale access before acknowledging.
         assert_eq!(&bytes, b"doneefgh");
 
-        unsafe { transport::submit(parent, &message) }.unwrap();
+        unsafe { transport::send(parent, &message) }.unwrap();
         control(parent);
         let text = alloc::ffi::CString::new(alloc::format!("{parent}")).unwrap();
         let argv = [c"/runtime-test".as_ptr(), c"after-cross-exec".as_ptr(), text.as_ptr(), core::ptr::null()];
@@ -242,7 +242,7 @@ fn test_async_cross() -> ! {
     if child == 0 {
         let bytes = *b"exitdata";
         let message = Message { operation: ECHO, args: [0, bytes.as_ptr() as usize, 8, 0, 0, 0], ..Message::default() };
-        unsafe { transport::submit(parent, &message) }.unwrap();
+        unsafe { transport::send(parent, &message) }.unwrap();
         control(parent);
         syscall::exit(0)
     }
@@ -268,14 +268,14 @@ fn test_async_interrupt() -> ! {
     assert_eq!(unsafe { syscall::syscall(134, [2, action.as_ptr() as usize, 0, 8, 0, 0]) }, 0);
     let mask = [0usize; 2];
     assert_eq!(unsafe { syscall::syscall(135, [2, mask.as_ptr() as usize, 0, 8, 0, 0]) }, 0);
-    let id = unsafe { transport::submit(usize::MAX, &Message::default()) }.unwrap();
+    let id = unsafe { transport::send(usize::MAX, &Message::default()) }.unwrap();
     let blocked = [2usize, 0]; // Keep readiness output from being interrupted.
     assert_eq!(unsafe { syscall::syscall(135, [0, blocked.as_ptr() as usize, 0, 8, 0, 0]) }, 0);
     stdout(b"ASYNC_WAIT\n");
     // An early signal may run its handler here. The host sends bounded retries
     // until a signal genuinely interrupts receive_event below.
     assert_eq!(unsafe { syscall::syscall(135, [2, mask.as_ptr() as usize, 0, 8, 0, 0]) }, 0);
-    assert_eq!(transport::receive_event(), Err(Error::EINTR));
+    assert_eq!(transport::receive(), Err(Error::EINTR));
     assert_eq!(unsafe { syscall::syscall(135, [0, blocked.as_ptr() as usize, 0, 8, 0, 0]) }, 0);
     transport::cancel(id).unwrap(); // Interrupted receive did not release the operation.
     stdout(b"ASYNC_INTR_OK\n");
@@ -364,7 +364,7 @@ fn pattern(index: usize, round: usize) -> u8 {
 fn ipc_server() -> ! {
     let mut previous_id = None;
     for round in 0..ROUNDS {
-        let ipc::Event::Request(request) = transport::receive_event().unwrap() else {
+        let ipc::Event::Request(request) = transport::receive().unwrap() else {
             panic!("unexpected completion in request handler");
         };
         assert_ne!(Some(request.id), previous_id);

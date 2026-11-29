@@ -51,7 +51,7 @@ fn call(
     ioctl: usize,
 ) -> Result<usize, Errno> {
     let pid = KERNEL.get().unwrap().lock().tty_pid.ok_or(Errno::ENXIO)?;
-    let raw = ipc::transport::user_call(
+    let raw = ipc::transport::user::call(
         proc,
         pid,
         Message {

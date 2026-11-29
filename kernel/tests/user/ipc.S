@@ -1,5 +1,5 @@
     .equ IPC_CALL, 0x80000001
-    .equ IPC_RECEIVE_EVENT, 0x80000006
+    .equ IPC_RECEIVE, 0x80000006
     .equ IPC_REPLY, 0x80000004
 
     .section .text
@@ -96,19 +96,19 @@ server:
     j failed
 #elif CASE == 2
     la a0, received
-    li a7, IPC_RECEIVE_EVENT
+    li a7, IPC_RECEIVE
     ecall
     j failed
 #else
     li a0, 0                  /* EFAULT must leave the oldest message queued. */
-    li a7, IPC_RECEIVE_EVENT
+    li a7, IPC_RECEIVE
     ecall
     li t0, -14
     bne a0, t0, failed
     li s3, 0
 receive_loop:
     la a0, received
-    li a7, IPC_RECEIVE_EVENT
+    li a7, IPC_RECEIVE
     ecall
     bnez a0, failed
     la t0, received
