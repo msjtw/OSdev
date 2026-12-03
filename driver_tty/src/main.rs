@@ -3,12 +3,18 @@
 
 extern crate alloc;
 
+mod pending;
+mod progress;
+mod readiness;
+mod tty;
+mod uart;
+
 use serverlib::{
     abi::{SYS_READ, SYS_WRITE},
     error::{Error, Result},
-    ipc::{self, transport}, runtime::{self, Args}, syscall, tty,
+    ipc::{self, transport}, runtime::{self, Args}, syscall, tty as tty_abi,
 };
-use tty_driver::{
+use crate::{
     pending::PendingReads,
     readiness::ReadinessPublisher,
     tty::Tty,
@@ -40,7 +46,7 @@ fn run(args: Args) -> ! {
     let mut uart = UartTransfers::new(uart_pid);
     let mut readiness = ReadinessPublisher::default();
     if readiness
-        .publish(&terminal, tty::mechanisms::publish_readiness)
+        .publish(&terminal, tty_abi::mechanisms::publish_readiness)
         .is_err()
     {
         syscall::exit(runtime::EXIT_FAILURE);
@@ -87,18 +93,18 @@ fn run(args: Args) -> ! {
             Err(_) => syscall::exit(runtime::EXIT_FAILURE),
         }
         let effects =
-            match tty_driver::progress::input(&mut uart, &mut terminal, &mut reads, transport::reply) {
+            match progress::input(&mut uart, &mut terminal, &mut reads, transport::reply) {
                 Ok(effects) => effects,
                 Err(_) => syscall::exit(runtime::EXIT_FAILURE),
             };
         if terminal
-            .deliver_interrupts(effects.interrupts, tty::mechanisms::signal_group)
+            .deliver_interrupts(effects.interrupts, tty_abi::mechanisms::signal_group)
             .is_err()
         {
             syscall::exit(runtime::EXIT_FAILURE);
         }
         if readiness
-            .publish_then_ack(&terminal, settings_reply, tty::mechanisms::publish_readiness,
+            .publish_then_ack(&terminal, settings_reply, tty_abi::mechanisms::publish_readiness,
                 |id| transport::reply(id, Ok(0), None))
             .is_err()
         {
@@ -153,33 +159,33 @@ fn dispatch(
     if message.operation == SYS_WRITE {
         return uart.write(request.id, message.args[2], transport::read_payload);
     }
-    if message.operation != tty::IOCTL {
+    if message.operation != tty_abi::IOCTL {
         return Err(Error::ENOSYS);
     }
     match message.args[3] {
-        tty::TCGETS => transport::reply(request.id, Ok(0), Some(&terminal.termios().to_bytes())),
-        tty::TCSETS => {
-            if message.args[2] < tty::Termios::SIZE {
+        tty_abi::TCGETS => transport::reply(request.id, Ok(0), Some(&terminal.termios().to_bytes())),
+        tty_abi::TCSETS => {
+            if message.args[2] < tty_abi::Termios::SIZE {
                 return Err(Error::EINVAL);
             }
-            let mut bytes = [0; tty::Termios::SIZE];
+            let mut bytes = [0; tty_abi::Termios::SIZE];
             transport::read_payload(request.id, 0, &mut bytes)?;
-            terminal.set_termios(tty::Termios::from_bytes(&bytes)?);
+            terminal.set_termios(tty_abi::Termios::from_bytes(&bytes)?);
             *settings_reply = Some(request.id);
             Ok(())
         }
-        tty::TIOCGWINSZ => {
+        tty_abi::TIOCGWINSZ => {
             let mut bytes = [0; 8];
             bytes[..2].copy_from_slice(&24u16.to_ne_bytes());
             bytes[2..4].copy_from_slice(&80u16.to_ne_bytes());
             transport::reply(request.id, Ok(0), Some(&bytes))
         }
-        tty::TIOCGPGRP => transport::reply(
+        tty_abi::TIOCGPGRP => transport::reply(
             request.id,
             Ok(0),
             Some(&(terminal.foreground_pgid.unwrap_or(0) as u32).to_ne_bytes()),
         ),
-        tty::TIOCSPGRP => {
+        tty_abi::TIOCSPGRP => {
             if message.args[2] < 4 {
                 return Err(Error::EINVAL);
             }
@@ -188,8 +194,8 @@ fn dispatch(
             terminal.set_foreground(
                 request.id,
                 u32::from_ne_bytes(bytes) as usize,
-                tty::mechanisms::caller_session,
-                tty::mechanisms::validate_foreground,
+                tty_abi::mechanisms::caller_session,
+                tty_abi::mechanisms::validate_foreground,
             )?;
             transport::reply(request.id, Ok(0), None)
         }

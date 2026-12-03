@@ -138,26 +138,10 @@ impl Tty {
         })
     }
 
-    /// Copy readable bytes into existing storage without consuming buffered input.
-    pub fn copy_readable(&self, destination: &mut [u8]) -> usize {
-        let count = destination.len().min(self.readable());
-        for (destination, source) in destination[..count].iter_mut().zip(self.input.iter()) {
-            *destination = *source;
-        }
-        count
-    }
-
     /// Commit consumption of bytes previously prepared for a successful read reply.
     pub fn consume(&mut self, count: usize) {
         assert!(count <= self.readable());
         self.input.drain(..count);
         self.canonical_readable = self.canonical_readable.saturating_sub(count);
-    }
-
-    /// Consume readable bytes into storage already allocated by the caller.
-    pub fn read_into(&mut self, destination: &mut [u8]) -> usize {
-        let count = self.copy_readable(destination);
-        self.consume(count);
-        count
     }
 }
