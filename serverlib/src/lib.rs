@@ -7,6 +7,9 @@
     feature(alloc_error_handler)
 )]
 
+#[cfg(feature = "userspace")]
+extern crate alloc;
+
 // servers
 pub mod blk;
 pub mod tty;

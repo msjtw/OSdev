@@ -1,6 +1,14 @@
 use crate::cache::{Cache, Device};
-use alloc::{collections::VecDeque, vec::Vec};
-use serverlib::{abi::KERNEL_SENDER_ID, blk, error::{Error, Result}, ipc::Request};
+use alloc::collections::VecDeque;
+use serverlib::{
+    abi::KERNEL_SENDER_ID,
+    blk,
+    error::{Error, Result},
+    ipc::{
+        Request,
+        service::{copy_owned_payload, reply_with_fallback},
+    },
+};
 
 pub struct Service<D: Device> {
     cache: Cache<D>,
@@ -10,6 +18,18 @@ pub struct Service<D: Device> {
 }
 
 impl<D: Device> Service<D> {
+    pub fn handle_request(
+        &mut self,
+        request: Request,
+        copy: impl FnMut(usize, usize, &mut [u8]) -> Result<usize>,
+        mut reply: impl FnMut(usize, Result<usize>, Option<&[u8]>) -> Result<()>,
+    ) -> Result<()> {
+        if let Err(error) = self.accept(request, copy, &mut reply) {
+            finish(&mut reply, request.id, Err(error), None)?;
+        }
+        self.progress(reply)
+    }
+
     pub fn new(device: D) -> Result<Self> {
         Ok(Self {
             cache: Cache::new(device, 16).map_err(|_| Error::ENOMEM)?,
@@ -21,7 +41,7 @@ impl<D: Device> Service<D> {
     pub fn accept(
         &mut self,
         request: Request,
-        mut copy: impl FnMut(usize, usize, &mut [u8]) -> Result<usize>,
+        copy: impl FnMut(usize, usize, &mut [u8]) -> Result<usize>,
         mut reply: impl FnMut(usize, Result<usize>, Option<&[u8]>) -> Result<()>,
     ) -> Result<()> {
         let m = request.message;
@@ -64,14 +84,7 @@ impl<D: Device> Service<D> {
                             .read(self.cache.block_size() as u64, index)
                             .map_err(|_| Error::ENOMEM)?;
                     } else {
-                        let mut bytes = Vec::new();
-                        bytes
-                            .try_reserve_exact(m.args[2])
-                            .map_err(|_| Error::ENOMEM)?;
-                        bytes.resize(m.args[2], 0);
-                        if copy(request.id, 0, &mut bytes)? != bytes.len() {
-                            return Err(Error::EIO);
-                        }
+                        let bytes = copy_owned_payload(request.id, m.args[2], copy)?;
                         self.cache
                             .write(self.cache.block_size() as u64, index, &bytes)
                             .map_err(|_| Error::ENOMEM)?;
@@ -129,12 +142,13 @@ pub fn finish(
     result: Result<usize>,
     data: Option<&[u8]>,
 ) -> Result<()> {
-    match reply(id, result, data) {
-        Ok(()) | Err(Error::ESRCH) => Ok(()),
-        Err(error) if data.is_some() => match reply(id, Err(error), None) {
-            Ok(()) | Err(Error::ESRCH) => Ok(()),
-            Err(error) => Err(error),
+    reply_with_fallback(
+        |id, result, data| match reply(id, result, data) {
+            Err(Error::ESRCH) => Ok(()),
+            result => result,
         },
-        Err(error) => Err(error),
-    }
+        id,
+        result,
+        data,
+    )
 }

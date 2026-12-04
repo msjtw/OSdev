@@ -1,13 +1,30 @@
 #![no_std]
 #![no_main]
-use blk_driver::{
+
+extern crate alloc;
+
+mod cache;
+mod dma;
+mod log;
+mod service;
+mod virtio;
+mod virtio_blk;
+
+use crate::{
     dma::{DEFAULT_BOUNCE_CAPACITY, Layout, Region},
-    service::{Service, finish},
+    service::Service,
     virtio::transport::Mmio,
     virtio_blk::VirtioBlk,
 };
-use serverlib::{error::Error, ipc::{self, transport}, runtime::{self, Args}, syscall};
+use serverlib::{
+    error::Error,
+    ipc::{self, transport},
+    runtime::{self, Args},
+    syscall,
+};
+
 serverlib::entry!(run);
+
 fn run(args: Args) -> ! {
     if args.len() != 5 {
         syscall::exit(runtime::EXIT_USAGE);
@@ -43,12 +60,10 @@ fn run(args: Args) -> ! {
             Err(Error::EINTR) => continue,
             Err(_) => syscall::exit(runtime::EXIT_FAILURE),
         };
-        if let Err(error) = service.accept(request, transport::read_payload, transport::reply) {
-            if finish(&mut transport::reply, request.id, Err(error), None).is_err() {
-                syscall::exit(runtime::EXIT_FAILURE);
-            }
-        }
-        if service.progress(transport::reply).is_err() {
+        if service
+            .handle_request(request, transport::read_payload, transport::reply)
+            .is_err()
+        {
             syscall::exit(runtime::EXIT_FAILURE);
         }
     }

@@ -1,3 +1,5 @@
+//! Virtio queue and transport support.
+
 pub mod queue;
 pub use queue::SplitQueue;
 

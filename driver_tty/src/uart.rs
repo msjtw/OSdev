@@ -55,15 +55,10 @@ impl UartTransfers {
         &mut self,
         id: usize,
         count: usize,
-        mut copy: impl FnMut(usize, usize, &mut [u8]) -> Result<usize>,
+        copy: impl FnMut(usize, usize, &mut [u8]) -> Result<usize>,
     ) -> Result<()> {
         self.output.try_reserve(1).map_err(|_| Error::ENOMEM)?;
-        let mut bytes = Vec::new();
-        bytes.try_reserve_exact(count).map_err(|_| Error::ENOMEM)?;
-        bytes.resize(count, 0);
-        if copy(id, 0, &mut bytes)? != count {
-            return Err(Error::EIO);
-        }
+        let bytes = serverlib::ipc::service::copy_owned_payload(id, count, copy)?;
         self.output.push_back(Output {
             client: Some(id),
             bytes,

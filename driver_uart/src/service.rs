@@ -1,11 +1,47 @@
-use crate::{authorize, drain, uart::Uart};
+use crate::uart::Uart;
 use alloc::{collections::VecDeque, vec::Vec};
 use serverlib::{
-    abi::{KERNEL_SENDER_ID, SYS_READ, SYS_WRITE},
+    abi::{KERNEL_SENDER_ID, Message, SYS_READ, SYS_WRITE},
     error::{Error, Result},
-    ipc::Request,
+    ipc::{
+        Request,
+        service::{copy_owned_payload, reply_with_fallback},
+    },
     uart::POLL,
 };
+
+// Validate stamped sender identity before any operation state or hardware access.
+fn authorize(message: &Message, tty_pid: Option<usize>) -> Result<()> {
+    if message.operation == POLL {
+        return if message.sender == KERNEL_SENDER_ID {
+            Ok(())
+        } else {
+            Err(Error::EPERM)
+        };
+    }
+    if message.sender == KERNEL_SENDER_ID || Some(message.sender) == tty_pid {
+        Ok(())
+    } else {
+        Err(Error::EPERM)
+    }
+}
+
+// Drain currently available bytes, reserving before consuming and returning partial progress.
+fn drain(uart: &Uart, count: usize, buffer: &mut Vec<u8>) -> Result<usize> {
+    buffer.clear();
+    while buffer.len() < count && uart.data_ready() {
+        if buffer.try_reserve(1).is_err() {
+            return if buffer.is_empty() {
+                Err(Error::ENOMEM)
+            } else {
+                Ok(buffer.len())
+            };
+        }
+        // Reserve before consuming a byte so exhaustion cannot lose input.
+        buffer.push(uart.read_byte());
+    }
+    Ok(buffer.len())
+}
 
 #[derive(Clone, Copy, Debug)]
 struct PendingRead {
@@ -28,6 +64,22 @@ pub struct Service {
 }
 
 impl Service {
+    pub fn handle_request(
+        &mut self,
+        request: Request,
+        uart: &Uart,
+        copy: impl FnMut(usize, usize, &mut [u8]) -> Result<usize>,
+        mut reply: impl FnMut(usize, Result<usize>, Option<&[u8]>) -> Result<()>,
+    ) -> Result<()> {
+        if let Err(error) = self.accept(request, uart, copy, &mut reply) {
+            return reply(request.id, Err(error), None);
+        }
+        if request.message.operation != POLL {
+            self.progress(uart, reply)?;
+        }
+        Ok(())
+    }
+
     pub fn new(tty_pid: Option<usize>) -> Self {
         Self {
             tty_pid,
@@ -42,7 +94,7 @@ impl Service {
         &mut self,
         request: Request,
         uart: &Uart,
-        mut copy: impl FnMut(usize, usize, &mut [u8]) -> Result<usize>,
+        copy: impl FnMut(usize, usize, &mut [u8]) -> Result<usize>,
         mut reply: impl FnMut(usize, Result<usize>, Option<&[u8]>) -> Result<()>,
     ) -> Result<()> {
         let message = request.message;
@@ -60,7 +112,7 @@ impl Service {
                 } else {
                     None
                 };
-                Self::finish(&mut reply, request.id, result, data)
+                reply_with_fallback(&mut reply, request.id, result, data)
             }
             SYS_READ => {
                 self.reads.try_reserve(1).map_err(|_| Error::ENOMEM)?;
@@ -73,12 +125,7 @@ impl Service {
             SYS_WRITE if count == 0 => reply(request.id, Ok(0), None),
             SYS_WRITE => {
                 self.writes.try_reserve(1).map_err(|_| Error::ENOMEM)?;
-                let mut bytes = Vec::new();
-                bytes.try_reserve_exact(count).map_err(|_| Error::ENOMEM)?;
-                bytes.resize(count, 0);
-                if copy(request.id, 0, &mut bytes)? != count {
-                    return Err(Error::EIO);
-                }
+                let bytes = copy_owned_payload(request.id, count, copy)?;
                 self.writes.push_back(PendingWrite {
                     id: request.id,
                     bytes,
@@ -98,7 +145,7 @@ impl Service {
         while let Some(write) = self.writes.front() {
             // QEMU completes direct output here, not when the request is accepted.
             uart.write(&write.bytes);
-            Self::finish(&mut reply, write.id, Ok(write.bytes.len()), None)?;
+            reply_with_fallback(&mut reply, write.id, Ok(write.bytes.len()), None)?;
             self.writes.pop_front();
         }
         while let Some(read) = self.reads.front().copied() {
@@ -111,22 +158,9 @@ impl Service {
             } else {
                 None
             };
-            Self::finish(&mut reply, read.id, result, data)?;
+            reply_with_fallback(&mut reply, read.id, result, data)?;
             self.reads.pop_front();
         }
         Ok(())
-    }
-
-    /// Complete a client copy error locally rather than making it a polling-operation failure.
-    fn finish(
-        reply: &mut impl FnMut(usize, Result<usize>, Option<&[u8]>) -> Result<()>,
-        id: usize,
-        result: Result<usize>,
-        data: Option<&[u8]>,
-    ) -> Result<()> {
-        match reply(id, result, data) {
-            Ok(()) => Ok(()),
-            Err(error) => reply(id, Err(error), None),
-        }
     }
 }

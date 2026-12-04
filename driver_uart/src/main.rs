@@ -3,14 +3,16 @@
 
 extern crate alloc;
 
+mod service;
+mod uart;
+
+use crate::{service::Service, uart::Uart};
 use serverlib::{
     error::Error,
     ipc::{self, transport},
     runtime::{self, Args},
     syscall,
-    uart::POLL,
 };
-use uart_driver::{service::Service, uart::Uart};
 
 serverlib::entry!(run);
 
@@ -39,14 +41,9 @@ fn run(args: Args) -> ! {
             Err(Error::EINTR) => continue,
             Err(_) => syscall::exit(runtime::EXIT_FAILURE),
         };
-        if let Err(error) =
-            service.accept(request, &uart, transport::read_payload, transport::reply)
-        {
-            if transport::reply(request.id, Err(error), None).is_err() {
-                syscall::exit(runtime::EXIT_FAILURE);
-            }
-        } else if request.message.operation != POLL
-            && service.progress(&uart, transport::reply).is_err()
+        if service
+            .handle_request(request, &uart, transport::read_payload, transport::reply)
+            .is_err()
         {
             syscall::exit(runtime::EXIT_FAILURE);
         }

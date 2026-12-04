@@ -31,5 +31,7 @@ impl TryFrom<abi::IpcEvent> for Event {
     }
 }
 
+pub mod service;
+
 #[cfg(any(target_arch = "riscv32", target_arch = "riscv64"))]
 pub mod transport;
