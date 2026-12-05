@@ -1,10 +1,7 @@
-pub(crate) mod state;
+pub mod state;
 
-use crate::{
-    KERNEL,
-    ipc,
-    process::ProcState,
-};
+use super::super::poll;
+use crate::KERNEL;
 use serverlib::{abi::Message, blk::POLL};
 
 static TIMER: state::TimerState = state::TimerState::new();
@@ -28,28 +25,18 @@ pub fn service() {
     let Some(pid) = kernel.blk_poll.destination() else {
         return;
     };
-    let alive = kernel.process_table.iter().any(|proc| {
-        proc.pid == Some(pid) && !matches!(proc.state, ProcState::Unused | ProcState::Zombie)
-    });
-    if !alive {
-        if let Some(id) = kernel.blk_poll.disable() {
-            if let Some(proc) = kernel
-                .process_table
-                .iter_mut()
-                .find(|proc| proc.pid == Some(pid))
-            {
-                proc.ipc.inbox.remove(id);
-            }
+    let outstanding = kernel.blk_poll.outstanding();
+    match poll::check_last(&mut kernel, pid, outstanding) {
+        poll::Status::Waiting => {}
+        poll::Status::Dead => {
+            kernel.blk_poll.disable();
+            return;
         }
-        return;
-    }
-    if let Some(id) = kernel.blk_poll.outstanding() {
-        if let Some(reply) = ipc::transport::kernel::take_reply(&mut kernel, pid, id) {
-            // Acknowledgement permits another poll even if DMA is still busy.
+        poll::Status::Acknowledged { id, result } => {
             kernel.blk_poll.acknowledge(id);
-            if reply.result != 0 {
+            if result != 0 {
                 kernel.blk_poll.disable();
-                crate::log::error!("BLK poll acknowledgement failed: {:#x}", reply.result);
+                crate::log::error!("BLK poll acknowledgement failed: {:#x}", result);
                 return;
             }
         }
@@ -61,7 +48,7 @@ pub fn service() {
             ..Message::default()
         };
         // Failure retains both pending work and its flush deadline.
-        if let Ok(Some(id)) = ipc::transport::kernel::send(&mut kernel, destination, message, None) {
+        if let Some(id) = poll::send(&mut kernel, destination, message) {
             kernel.blk_poll.sent(id);
         }
     }

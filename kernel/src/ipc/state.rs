@@ -244,7 +244,6 @@ impl Outbox {
         })
     }
 
-    // Discard an active request or an unconsumed completion by ID.
     pub(crate) fn remove(&mut self, id: usize) -> Option<RequestKey> {
         let index = self
             .requests

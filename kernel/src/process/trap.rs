@@ -257,13 +257,13 @@ unsafe fn timer(proc: Option<&mut Process>) {
         // print!("user>time: 0x{:x}, next timer on: 0x{:x}\n", time, next);
         write_csr64!(stimecmp, next);
 
-        let phase = POLL_PHASE.fetch_update(
+        let phase = POLL_PHASE.try_update(
             core::sync::atomic::Ordering::Relaxed,
             core::sync::atomic::Ordering::Relaxed,
             |phase| Some((phase + 1) % 100),
         ).unwrap();
         if phase == 0 {
-            crate::servers::uart::request_poll();
+            crate::servers::uart::poll::request_poll();
         }
         // Only marks atomic state; IPC delivery runs in scheduler context.
         crate::servers::blk::poll::request_poll_due(phase == 0);

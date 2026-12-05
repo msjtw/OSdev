@@ -28,7 +28,7 @@ unsafe impl GlobalAlloc for Allocator {
 }
 #[global_allocator]
 static ALLOCATOR: Allocator = Allocator;
-#[path = "../../src/servers/uart/state.rs"]
+#[path = "../../src/servers/uart/poll/state.rs"]
 mod poll;
 #[path = "../../src/structures.rs"]
 mod structures;

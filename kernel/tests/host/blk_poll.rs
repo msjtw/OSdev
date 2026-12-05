@@ -12,7 +12,7 @@ mod ipc;
 mod poll;
 #[path = "../../src/structures.rs"]
 mod structures;
-#[path = "../../src/servers/uart/state.rs"]
+#[path = "../../src/servers/uart/poll/state.rs"]
 mod uart;
 
 use std::{

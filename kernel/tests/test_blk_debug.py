@@ -70,7 +70,7 @@ checkpoint.delete()
 class Cancelled(gdb.Breakpoint):
     def stop(self):
         return str(caller.dereference()["ipc"]["call"]).endswith("None")
-cancelled = Cancelled("main::servers::uart::service")
+cancelled = Cancelled("main::servers::uart::poll::service")
 end
 continue
 python
@@ -258,7 +258,7 @@ exit_point.delete()
 class Scheduler(gdb.Breakpoint):
     def stop(self):
         return "Zombie" in str(blkproc.dereference()["state"])
-scheduler = Scheduler("main::servers::uart::service")
+scheduler = Scheduler("main::servers::uart::poll::service")
 gdb.execute("continue")
 print("BLK030_SERVER_EXIT", blkproc.dereference()["state"])
 gdb.execute("set language c")

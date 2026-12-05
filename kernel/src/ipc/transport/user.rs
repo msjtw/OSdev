@@ -1,4 +1,6 @@
-//! Application-originated requests and outgoing-operation cancellation.
+// Outgoing IPC requests
+// user in this case is the sender, a server can be a user is some cases
+// like tty is server for vfs and user for uart
 
 use serverlib::abi::Message;
 

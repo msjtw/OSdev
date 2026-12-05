@@ -150,7 +150,7 @@ impl Context {
 }
 
 pub fn initial_tty_fds() -> fd::FdTable {
-    let tty: Arc<dyn fd::FileOps> = tty::TTY::get();
+    let tty: Arc<dyn fd::FileOps> = tty::client::TTY::get();
     let mut fds = fd::FdTable::new();
     fds.push(Arc::new(fd::FileDescriptor {
         target: Arc::clone(&tty),
@@ -739,7 +739,7 @@ pub fn scheduler() -> ! {
         unsafe {
             interrupt_on();
         }
-        uart::service();
+        uart::poll::service();
         blk_poll::service();
         unsafe {
             interrupt_off();

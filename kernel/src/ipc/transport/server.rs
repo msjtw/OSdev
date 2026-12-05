@@ -1,4 +1,4 @@
-//! Server-side event delivery, payload access, and replies.
+// Server-side event delivery, payload access, and replies.
 
 use serverlib::abi::{CUSTOM_OPERATION_BIT, KERNEL_SENDER_ID, Message};
 

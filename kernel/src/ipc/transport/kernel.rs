@@ -1,4 +1,4 @@
-//! Kernel-originated requests with owned payload buffers.
+// Kernel-originated requests with owned payload buffers.
 
 use alloc::vec::Vec;
 use serverlib::abi::{KERNEL_SENDER_ID, Message};

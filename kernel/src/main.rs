@@ -19,7 +19,7 @@ pub mod vfs;
 pub mod virtmemory;
 
 extern crate alloc;
-use alloc::{format, string::String, vec};
+use alloc::{string::String, vec};
 use spin::Once;
 
 use core::arch::global_asm;
@@ -27,18 +27,13 @@ use core::panic::PanicInfo;
 use core::ptr::write_volatile;
 
 use crate::kernel::{Cpu, Kernel};
-use crate::servers::blk::{self, dma::Reservation};
 use crate::process::trap::init_trap;
 use crate::process::trap::trampoline::{userret, uservec};
-use crate::virtmemory::{PAGESIZE, PTE_R, PTE_U, PTE_W, RAMEND, UART};
+use crate::virtmemory::{PAGESIZE, RAMEND};
 
-const UART_IMAGE: &[u8] =
-    include_bytes!("../../driver_uart/target/riscv32ima-unknown-none-elf/release/uart_driver");
-const TTY_IMAGE: &[u8] =
-    include_bytes!("../../driver_tty/target/riscv32ima-unknown-none-elf/release/tty_driver");
-const BLK_IMAGE: &[u8] =
-    include_bytes!("../../driver_blk/target/riscv32ima-unknown-none-elf/release/blk_driver");
-const BLK_DMA_VIRTUAL: usize = 0x3000_0000;
+
+
+
 
 #[global_allocator]
 static HEAP_ALLOCATOR: allocator::LockedHeap<32> = allocator::LockedHeap::<32>::new();
@@ -108,7 +103,7 @@ pub extern "C" fn main() -> ! {
         init.fds = process::initial_tty_fds();
         init.sid = init.pid;
         init.pgid = init.pid;
-        servers::tty::TTY::set_controlling_session(init.sid.unwrap());
+        servers::tty::client::TTY::set_controlling_session(init.sid.unwrap());
         init.context.ra = init_bootstrap as *const () as usize;
         init.state = process::ProcState::Runnable;
         let terminal_sid = init.sid.unwrap();
@@ -127,76 +122,16 @@ pub extern "C" fn main() -> ! {
         unsafe { blk.lock.unlock_manual() };
         let blk_pid = blk.pid.unwrap();
 
-        // UART server
-        // to fight borrow checker
-        let uart_address = format!("{UART:#x}");
-        let uart = kernel
-            .process_table
-            .iter_mut()
-            .find(|proc| proc.pid == Some(uart_pid))
-            .unwrap();
-        uart.kexec_bytes(
-            UART_IMAGE,
-            vec!["uart", &uart_address, &format!("{tty_pid}")],
-        )
-        .expect("failed to exec uart");
-        // map the uart page
-        uart.pagetable
-            .pagetable
-            .map(UART, UART, PAGESIZE, PTE_U | PTE_R | PTE_W)
-            .expect("failed to map UART");
-
-        // TTY server
-        let terminal_sid_arg = format!("{terminal_sid}");
-        let foreground_arg = format!("{foreground_pgid}");
-        let tty = kernel
-            .process_table
-            .iter_mut()
-            .find(|proc| proc.pid == Some(tty_pid))
-            .unwrap();
-        tty.kexec_bytes(
-            TTY_IMAGE,
-            vec![
-                "tty",
-                &format!("{uart_pid}"),
-                &terminal_sid_arg,
-                &foreground_arg,
-            ],
-        )
-        .expect("failed to exec tty");
-
-        // BLK server
-        let mmio = blk::select_mmio().expect("failed to find BLK MMIO device");
-        let reservation = Reservation::reserve().expect("failed to reserve BLK DMA workspace");
-        let blk_args = [
-            format!("{mmio:#x}"),
-            format!("{BLK_DMA_VIRTUAL:#x}"),
-            format!("{:#x}", reservation.physical_base()),
-            format!("{}", reservation.size()),
-        ];
-        let blk = kernel
-            .process_table
-            .iter_mut()
-            .find(|proc| proc.pid == Some(blk_pid))
-            .unwrap();
-        blk.kexec_bytes(
-            BLK_IMAGE,
-            vec![
-                "blk_driver",
-                &blk_args[0],
-                &blk_args[1],
-                &blk_args[2],
-                &blk_args[3],
-            ],
-        )
-        .expect("failed to exec BLK");
-        blk.pagetable
-            .pagetable
-            .map(mmio, mmio, PAGESIZE, PTE_U | PTE_R | PTE_W)
-            .expect("failed to map BLK MMIO");
-        reservation
-            .map_into(blk, BLK_DMA_VIRTUAL)
-            .expect("failed to map BLK DMA workspace");
+        for proc in &mut kernel.process_table {
+            match proc.pid {
+                Some(pid) if pid == uart_pid => servers::uart::boot::prepare(proc, tty_pid),
+                Some(pid) if pid == tty_pid => {
+                    servers::tty::boot::prepare(proc, uart_pid, terminal_sid, foreground_pgid);
+                }
+                Some(pid) if pid == blk_pid => servers::blk::boot::prepare(proc),
+                _ => {}
+            }
+        }
 
         // once all servers are ready mark them runnable
         for proc in &mut kernel.process_table {
