@@ -39,21 +39,6 @@ unsafe impl GlobalAlloc for Allocator {
 static ALLOCATOR: Allocator = Allocator;
 
 #[test]
-fn fast_polls_do_not_advance_the_writeback_clock() {
-    let timer = poll::TimerState::new();
-    timer.tick();
-    assert_eq!(timer.take(), Some(true));
-    for i in 1..=10 {
-        for _ in 0..99 {
-            timer.poll();
-            assert_eq!(timer.take(), Some(false));
-        }
-        timer.tick();
-        assert_eq!(timer.take(), Some(i == 10));
-    }
-}
-
-#[test]
 fn unconfigured_destination_never_sends_and_configuration_clears_old_work() {
     let mut poll = poll::PollState::default();
     assert_eq!(poll.blk_pid(), None);
@@ -91,13 +76,12 @@ fn ticks_and_due_coalesce_while_a_request_is_outstanding() {
 }
 
 #[test]
-fn timer_cadence_matches_legacy_first_tick_and_every_ten_ticks() {
+fn timer_polls_every_tick_and_flushes_on_the_first_and_every_thousand_after() {
     let timer = poll::TimerState::new();
-    assert_eq!(poll::PERIODIC_FLUSH_TICKS, 10);
     assert_eq!(timer.take(), None);
-    for i in 0..1000 {
+    for i in 0..=2_000 {
         timer.tick();
-        assert_eq!(timer.take(), Some(i % 10 == 0));
+        assert_eq!(timer.take(), Some(i % 1_000 == 0));
         assert_eq!(timer.take(), None);
     }
 }
@@ -111,7 +95,7 @@ fn timer_collection_retains_due_and_ticks_after_a_handoff() {
     timer.tick();
     assert_eq!(timer.take(), Some(false));
     // One due tick remains sticky through a long coalesced burst.
-    for _ in 0..99 {
+    for _ in 0..999 {
         timer.tick();
     }
     assert_eq!(timer.take(), Some(true));
@@ -127,8 +111,8 @@ fn flush_cadence_does_not_count_delivered_or_acknowledged_polls() {
     timer.tick();
     poll.tick(timer.take().unwrap());
     poll.mark_sent(101);
-    // The first notification is unacknowledged for 99 real timer ticks.
-    for _ in 0..99 {
+    // The first notification is unacknowledged through the next flush deadline.
+    for _ in 0..1_999 {
         timer.tick();
     }
     poll.tick(timer.take().unwrap());
@@ -137,7 +121,7 @@ fn flush_cadence_does_not_count_delivered_or_acknowledged_polls() {
     assert_eq!(poll.ready(), Some((19, true)));
     poll.mark_sent(102);
     poll.mark_replied(102);
-    // Real tick 101 is due, even though only two POLLs were delivered.
+    // Real tick 2001 is due, even though only two POLLs were delivered.
     timer.tick();
     poll.tick(timer.take().unwrap());
     assert_eq!(poll.ready(), Some((19, true)));

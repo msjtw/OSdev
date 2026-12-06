@@ -2,13 +2,22 @@ pub mod state;
 
 use super::super::poll;
 use crate::KERNEL;
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use serverlib::{abi::Message, uart::POLL};
 
+const POLL_INTERVAL_TICKS: usize = 100;
+static POLL_PHASE: AtomicUsize = AtomicUsize::new(0);
 static POLL_PENDING: AtomicBool = AtomicBool::new(false);
 
-pub fn request_poll() {
-    POLL_PENDING.store(true, Ordering::Relaxed);
+pub fn tick() {
+    let phase = POLL_PHASE
+        .try_update(Ordering::Relaxed, Ordering::Relaxed, |phase| {
+            Some((phase + 1) % POLL_INTERVAL_TICKS)
+        })
+        .unwrap();
+    if phase == 0 {
+        POLL_PENDING.store(true, Ordering::Relaxed);
+    }
 }
 
 pub fn service() {

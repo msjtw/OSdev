@@ -42,8 +42,7 @@ impl TTY {
     }
 }
 
-// Forward an application operation without replacing its stamped identity.
-fn call(
+fn tty_request(
     proc: &mut Process,
     operation: usize,
     addr: usize,
@@ -83,7 +82,7 @@ impl FileOps for TTY {
         if len == 0 {
             return Ok(0);
         }
-        let count = call(proc, SYS_READ, addr, len, 0)?;
+        let count = tty_request(proc, SYS_READ, addr, len, 0)?;
         if count > len {
             return Err(Errno::EIO);
         }
@@ -94,7 +93,7 @@ impl FileOps for TTY {
         if len == 0 {
             return Ok(0);
         }
-        let count = call(proc, SYS_WRITE, addr, len, 0)?;
+        let count = tty_request(proc, SYS_WRITE, addr, len, 0)?;
         if count > len {
             return Err(Errno::EIO);
         }
@@ -108,6 +107,6 @@ impl FileOps for TTY {
             tty::TIOCGWINSZ => 8,
             _ => return Err(Errno::ENOTTY),
         };
-        call(proc, tty::IOCTL, arg, len, op)
+        tty_request(proc, tty::IOCTL, arg, len, op)
     }
 }

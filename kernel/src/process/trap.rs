@@ -18,8 +18,6 @@ const SSTATUS_SIE: usize = 1 << 1;
 // One millisecond polling keeps single-flight userspace block reads practical.
 // Preserve UART and writeback's former 100 ms logical tick below.
 const TIMER_INTERVAL: u64 = 10_000;
-static POLL_PHASE: core::sync::atomic::AtomicUsize =
-    core::sync::atomic::AtomicUsize::new(0);
 
 pub fn init_trap() {
     unsafe {
@@ -257,16 +255,8 @@ unsafe fn timer(proc: Option<&mut Process>) {
         // print!("user>time: 0x{:x}, next timer on: 0x{:x}\n", time, next);
         write_csr64!(stimecmp, next);
 
-        let phase = POLL_PHASE.try_update(
-            core::sync::atomic::Ordering::Relaxed,
-            core::sync::atomic::Ordering::Relaxed,
-            |phase| Some((phase + 1) % 100),
-        ).unwrap();
-        if phase == 0 {
-            crate::servers::uart::poll::request_poll();
-        }
-        // Only marks atomic state; IPC delivery runs in scheduler context.
-        crate::servers::blk::poll::request_poll_due(phase == 0);
+        crate::servers::uart::poll::tick();
+        crate::servers::blk::poll::tick();
 
         // wakeup timer sleeping processes
         {

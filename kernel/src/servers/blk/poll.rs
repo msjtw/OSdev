@@ -6,17 +6,10 @@ use serverlib::{abi::Message, blk::POLL};
 
 static TIMER: state::TimerState = state::TimerState::new();
 
-/// Mark work without allocation/locks/IPC; only logical ticks advance flush time.
-pub fn request_poll_due(logical_tick: bool) {
-    if logical_tick {
-        TIMER.tick();
-    } else {
-        TIMER.poll();
-    }
+pub fn tick() {
+    TIMER.tick();
 }
 
-/// Deliver coalesced notifications and collect acknowledgements from the
-/// scheduler, independently of UART polling.
 pub fn service() {
     let mut kernel = KERNEL.get().unwrap().lock();
     if let Some(due) = TIMER.take() {

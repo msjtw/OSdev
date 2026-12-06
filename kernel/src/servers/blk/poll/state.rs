@@ -1,7 +1,7 @@
 use core::sync::atomic::{AtomicUsize, Ordering};
 
-// Match the still-active kernel periodic flush: tick 1, then every ten ticks.
-pub const PERIODIC_FLUSH_TICKS: usize = 10;
+// Flush on the first timer interrupt and every 1,000 interrupts after that.
+const PERIODIC_FLUSH_TICKS: usize = 1_000;
 const PENDING: usize = 1;
 const FLUSH_DUE: usize = 2;
 
@@ -13,9 +13,6 @@ pub struct TimerState {
 }
 
 impl TimerState {
-    pub fn poll(&self) {
-        self.flags.fetch_or(PENDING, Ordering::Relaxed);
-    }
     pub const fn new() -> Self {
         Self {
             phase: AtomicUsize::new(0),
