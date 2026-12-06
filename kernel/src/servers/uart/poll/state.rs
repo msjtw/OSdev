@@ -1,59 +1,54 @@
 #[derive(Debug, Default)]
 pub struct PollState {
-    destination: Option<usize>,
-    outstanding: Option<usize>,
-    pending: bool,
+    uart_pid: Option<usize>,
+    outstanding_poll_id: Option<usize>,
+    pending_poll: bool,
 }
 
 impl PollState {
-    /// Register the boot UART PID before notification delivery begins.
-    pub fn configure(&mut self, pid: usize) {
-        assert!(self.outstanding.is_none());
-        self.destination = Some(pid);
-        self.pending = false;
+    pub fn new(uart_pid: usize) -> Self {
+        Self {
+            uart_pid: Some(uart_pid),
+            ..Self::default()
+        }
     }
 
-    /// Coalesce one or more elapsed ticks into pending work.
     pub fn tick(&mut self) {
-        self.pending = true;
+        self.pending_poll = true;
     }
 
-    /// Return the configured destination for liveness checking.
-    pub fn destination(&self) -> Option<usize> {
-        self.destination
+    pub fn uart_pid(&self) -> Option<usize> {
+        self.uart_pid
     }
 
-    /// Return the request ID whose acknowledgement must be collected.
-    pub fn outstanding(&self) -> Option<usize> {
-        self.outstanding
+    pub fn outstanding_poll_id(&self) -> Option<usize> {
+        self.outstanding_poll_id
     }
 
-    /// Select the destination only when work is pending and no request is outstanding.
+    // Return the UART PID if a poll is pending and no poll is outstanding.
     pub fn ready(&self) -> Option<usize> {
-        if self.pending && self.outstanding.is_none() {
-            self.destination
+        if self.pending_poll && self.outstanding_poll_id.is_none() {
+            self.uart_pid
         } else {
             None
         }
     }
 
-    /// Commit a successful enqueue without discarding ticks arriving afterward.
-    pub fn sent(&mut self, id: usize) {
+    pub fn mark_sent(&mut self, id: usize) {
         assert!(self.ready().is_some());
-        self.outstanding = Some(id);
-        self.pending = false;
+        self.outstanding_poll_id = Some(id);
+        self.pending_poll = false;
     }
 
-    /// Release the matching outstanding request after its acknowledgement is collected.
-    pub fn acknowledge(&mut self, id: usize) {
-        assert_eq!(self.outstanding, Some(id));
-        self.outstanding = None;
+    pub fn mark_replied(&mut self, id: usize) {
+        assert_eq!(self.outstanding_poll_id, Some(id));
+        self.outstanding_poll_id = None;
     }
 
-    /// Disable a dead or invalid peer and return any request needing removal.
+    // Return outstanding poll id
     pub fn disable(&mut self) -> Option<usize> {
-        self.destination = None;
-        self.pending = false;
-        self.outstanding.take()
+        self.uart_pid = None;
+        self.pending_poll = false;
+        self.outstanding_poll_id.take()
     }
 }

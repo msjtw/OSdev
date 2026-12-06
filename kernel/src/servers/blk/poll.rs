@@ -22,10 +22,10 @@ pub fn service() {
     if let Some(due) = TIMER.take() {
         kernel.blk_poll.tick(due);
     }
-    let Some(pid) = kernel.blk_poll.destination() else {
+    let Some(pid) = kernel.blk_poll.blk_pid() else {
         return;
     };
-    let outstanding = kernel.blk_poll.outstanding();
+    let outstanding = kernel.blk_poll.outstanding_poll_id();
     match poll::check_last(&mut kernel, pid, outstanding) {
         poll::Status::Waiting => {}
         poll::Status::Dead => {
@@ -33,7 +33,7 @@ pub fn service() {
             return;
         }
         poll::Status::Acknowledged { id, result } => {
-            kernel.blk_poll.acknowledge(id);
+            kernel.blk_poll.mark_replied(id);
             if result != 0 {
                 kernel.blk_poll.disable();
                 crate::log::error!("BLK poll acknowledgement failed: {:#x}", result);
@@ -49,7 +49,7 @@ pub fn service() {
         };
         // Failure retains both pending work and its flush deadline.
         if let Some(id) = poll::send(&mut kernel, destination, message) {
-            kernel.blk_poll.sent(id);
+            kernel.blk_poll.mark_sent(id);
         }
     }
 }

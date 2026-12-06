@@ -15,7 +15,7 @@ def find(value, name, depth=0):
             except (LookupError, gdb.error, TypeError): pass
     raise LookupError(name)
 kernel = gdb.parse_and_eval("'main::KERNEL'")
-uart = find(find(kernel, "uart_poll"), "destination")
+uart = find(find(kernel, "uart_poll"), "uart_pid")
 tty = find(kernel, "tty_pid")
 print("BOOT_UART=" + str(uart))
 print("BOOT_TTY=" + str(tty))

@@ -122,6 +122,7 @@ pub extern "C" fn main() -> ! {
         unsafe { blk.lock.unlock_manual() };
         let blk_pid = blk.pid.unwrap();
 
+        // exec the servers
         for proc in &mut kernel.process_table {
             match proc.pid {
                 Some(pid) if pid == uart_pid => servers::uart::boot::prepare(proc, tty_pid),
@@ -141,9 +142,9 @@ pub extern "C" fn main() -> ! {
             }
         }
 
-        kernel.uart_poll.configure(uart_pid);
+        kernel.uart_poll = servers::uart::poll::state::PollState::new(uart_pid);
         kernel.tty_pid = Some(tty_pid);
-        kernel.blk_poll.configure(blk_pid);
+        kernel.blk_poll = servers::blk::poll::state::PollState::new(blk_pid);
     }
     log::info!("into the schedulervere");
     process::scheduler();
@@ -169,7 +170,7 @@ fn init_bootstrap() -> ! {
         .unwrap()
         .lock()
         .blk_poll
-        .destination()
+        .blk_pid()
         .expect("BLK not configured");
     fs::mount_root(proc, blk_pid).expect("ext4 root mount failed");
     proc.kexec_with_env(

@@ -16,6 +16,7 @@ pub(super) fn check_last(
         .process_table
         .iter_mut()
         .find(|proc| proc.pid == Some(server_pid));
+
     match server {
         Some(proc) if matches!(proc.state, ProcState::Unused | ProcState::Zombie) => {
             if let Some(id) = outstanding_poll_id {
@@ -38,7 +39,6 @@ pub(super) fn check_last(
     Status::Waiting
 }
 
-// enqueue next poll message
 pub(super) fn send(kernel: &mut Kernel, destination: usize, message: Message) -> Option<usize> {
     kernel::send(kernel, destination, message, None)
         .ok()

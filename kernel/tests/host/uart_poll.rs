@@ -35,73 +35,69 @@ mod structures;
 
 #[test]
 fn ticks_coalesce_and_work_during_an_outstanding_request_is_retained() {
-    let mut poll = poll::PollState::default();
-    assert_eq!(poll.ready(), None);
-    poll.configure(7);
+    assert_eq!(poll::PollState::default().ready(), None);
+    let mut poll = poll::PollState::new(7);
     assert_eq!(poll.ready(), None);
     for _ in 0..100 {
         poll.tick();
     }
     assert_eq!(poll.ready(), Some(7));
-    poll.sent(10);
+    poll.mark_sent(10);
     assert_eq!(poll.ready(), None);
     for _ in 0..100 {
         poll.tick();
     }
     assert_eq!(poll.ready(), None);
-    poll.acknowledge(10);
+    poll.mark_replied(10);
     assert_eq!(poll.ready(), Some(7));
-    poll.sent(11);
-    poll.acknowledge(11);
+    poll.mark_sent(11);
+    poll.mark_replied(11);
     assert_eq!(poll.ready(), None);
 }
 
 #[test]
 fn failure_leaves_pending_work_and_dead_destination_can_be_disabled() {
-    let mut poll = poll::PollState::default();
-    poll.configure(7);
+    let mut poll = poll::PollState::new(7);
     poll.tick();
-    // An unsuccessful enqueue does not call sent or clear pending work.
+    // An unsuccessful enqueue does not call mark_sent or clear pending work.
     assert_eq!(poll.ready(), Some(7));
     assert_eq!(poll.ready(), Some(7));
-    poll.sent(10);
+    poll.mark_sent(10);
     assert_eq!(poll.disable(), Some(10));
-    assert_eq!(poll.destination(), None);
-    assert_eq!(poll.outstanding(), None);
+    assert_eq!(poll.uart_pid(), None);
+    assert_eq!(poll.outstanding_poll_id(), None);
     poll.tick();
     assert_eq!(poll.ready(), None);
 }
 
 #[test]
 fn collecting_acknowledgements_does_not_accumulate_completed_inbox_entries() {
-    let mut poll = poll::PollState::default();
+    let mut poll = poll::PollState::new(7);
     let mut inbox = ipc::IpcState::default();
     let mut ids = structures::Counter::new();
-    poll.configure(7);
     for _ in 0..1000 {
         poll.tick();
         let id = ipc::next_request_id(&mut ids).unwrap();
         inbox.inbox
             .enqueue(id, 0, abi::Message::default(), None)
             .unwrap();
-        poll.sent(id);
+        poll.mark_sent(id);
         assert_eq!(deliver_event(&mut inbox), Some(id));
         let request = inbox.inbox.get_mut(id).unwrap();
         request.state = ipc::RequestState::Completed { result: 0, reply_length: 0 };
         let reply = inbox.inbox.remove(id).unwrap();
         assert_eq!(reply.state, ipc::RequestState::Completed { result: 0, reply_length: 0 });
-        poll.acknowledge(id);
+        poll.mark_replied(id);
         assert!(inbox.inbox.get(id).is_none());
-        assert_eq!(poll.outstanding(), None);
+        assert_eq!(poll.outstanding_poll_id(), None);
     }
 }
 
 #[test]
 fn inbox_allocation_failure_can_retry_without_another_tick() {
-    let mut poll = poll::PollState::default();
+    let mut poll = poll::PollState::new(7);
     let mut inbox = ipc::IpcState::default();
     let mut ids = structures::Counter::new();
-    poll.configure(7);
     poll.tick();
     let failed_id = ipc::next_request_id(&mut ids).unwrap();
     FAIL.with(|flag| flag.set(true));
@@ -114,8 +110,8 @@ fn inbox_allocation_failure_can_retry_without_another_tick() {
     inbox.inbox
         .enqueue(id, 0, abi::Message::default(), None)
         .unwrap();
-    poll.sent(id);
-    assert_eq!(poll.outstanding(), Some(id));
+    poll.mark_sent(id);
+    assert_eq!(poll.outstanding_poll_id(), Some(id));
     assert_eq!(poll.ready(), None);
 }
 

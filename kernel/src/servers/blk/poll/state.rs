@@ -27,7 +27,7 @@ impl TimerState {
         // Keep the counter bounded rather than changing cadence at usize wrap.
         let phase = self
             .phase
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |phase| {
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |phase| {
                 Some((phase + 1) % PERIODIC_FLUSH_TICKS)
             })
             .unwrap();
@@ -53,12 +53,11 @@ pub struct PollState {
 
 impl PollState {
     /// Configure the actual boot-allocated server PID before scheduling.
-    pub fn configure(&mut self, pid: usize) {
-        assert!(self.outstanding.is_none());
-        *self = Self {
-            destination: Some(pid),
+    pub fn new(blk_pid: usize) -> Self {
+        Self {
+            destination: Some(blk_pid),
             ..Self::default()
-        };
+        }
     }
 
     /// Retain a due flush even when later ticks do not cross another deadline.
@@ -67,11 +66,11 @@ impl PollState {
         self.due |= due;
     }
 
-    pub fn destination(&self) -> Option<usize> {
+    pub fn blk_pid(&self) -> Option<usize> {
         self.destination
     }
 
-    pub fn outstanding(&self) -> Option<usize> {
+    pub fn outstanding_poll_id(&self) -> Option<usize> {
         self.outstanding
     }
 
@@ -85,19 +84,19 @@ impl PollState {
     }
 
     /// Commit only successful enqueue; failures leave pending/due unchanged.
-    pub fn sent(&mut self, id: usize) {
+    pub fn mark_sent(&mut self, id: usize) {
         assert!(self.ready().is_some());
         self.outstanding = Some(id);
         self.pending = false;
         self.due = false;
     }
 
-    pub fn acknowledge(&mut self, id: usize) {
+    pub fn mark_replied(&mut self, id: usize) {
         assert_eq!(self.outstanding, Some(id));
         self.outstanding = None;
     }
 
-    /// Return any request that must also be removed from the peer's inbox.
+    // Return any request that must also be removed from the peer's inbox.
     pub fn disable(&mut self) -> Option<usize> {
         let id = self.outstanding.take();
         *self = Self::default();
