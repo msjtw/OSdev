@@ -36,7 +36,7 @@ fn decode(raw: usize) -> Result<usize, Errno> {
 
 impl Client {
     pub fn open(proc: &mut Process, pid: usize) -> Result<Self, Errno> {
-        let reply = ipc::transport::kernel::call(
+        let reply = ipc::transport::kernel_sender::call(
             proc,
             pid,
             Message {
@@ -86,8 +86,9 @@ impl Client {
 
     pub fn read(&self, proc: &mut Process, index: u64, output: &mut [u8]) -> Result<(), Errno> {
         let message = self.request(index, output.len(), blk::READ_BLOCK)?;
-        let reply =
-            ipc::transport::kernel::call(proc, self.pid, message, Some(buffer(output.len())?))?;
+        let reply = ipc::transport::kernel_sender::call(
+            proc, self.pid, message, Some(buffer(output.len())?),
+        )?;
         if decode(reply.result)? != output.len() || reply.reply_length != output.len() {
             return Err(Errno::EIO);
         }
@@ -104,7 +105,7 @@ impl Client {
         let message = self.request(index, input.len(), blk::WRITE_BLOCK)?;
         let mut data = buffer(input.len())?;
         data.copy_from_slice(input);
-        let reply = ipc::transport::kernel::call(proc, self.pid, message, Some(data))?;
+        let reply = ipc::transport::kernel_sender::call(proc, self.pid, message, Some(data))?;
         if decode(reply.result)? != input.len() || reply.reply_length != 0 {
             return Err(Errno::EIO);
         }
@@ -112,7 +113,7 @@ impl Client {
     }
 
     pub fn flush(&self, proc: &mut Process) -> Result<(), Errno> {
-        let reply = ipc::transport::kernel::call(
+        let reply = ipc::transport::kernel_sender::call(
             proc,
             self.pid,
             Message {

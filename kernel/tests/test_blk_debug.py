@@ -81,7 +81,7 @@ cancelled.delete()
 end
 """
     commands = commands.replace("SIGNAL_NUMBER", str(signal))
-    source = ROOT / "src/ipc/transport/kernel.rs"
+    source = ROOT / "src/ipc/transport/kernel_sender.rs"
     wait_line = next(i for i, line in reversed(list(enumerate(source.read_text().splitlines(), 1)))
                      if "if proc.fs_caller == 0 && signals::has_interrupting_pending(proc)" in line)
     commands = commands.replace("KERNEL_WAIT_CHECKPOINT", f"{source}:{wait_line}")
@@ -131,7 +131,7 @@ class Receive(gdb.Breakpoint):
                 self.proc, self.item = proc, item
                 return True
         return False
-receive = Receive("main::ipc::transport::server::receive")
+receive = Receive("main::ipc::transport::recipient::receive")
 end
 continue
 python
@@ -159,7 +159,7 @@ class Reply(gdb.Breakpoint):
     def stop(self):
         return (int(gdb.parse_and_eval("proc")) == int(blkproc)
                 and int(gdb.parse_and_eval("id")) == request_id)
-reply = Reply("main::ipc::transport::server::reply")
+reply = Reply("main::ipc::transport::recipient::reply")
 def current():
     return next(r for r in entries(blkproc) if int(r["id"]) == request_id)
 def issue(operation, index=0, payload=None):
@@ -223,7 +223,7 @@ class Periodic(gdb.Breakpoint):
         return ((submissions() - before_periodic) % 65536 >= 2
                 and word(used + 2, 2) == submissions()
                 and word(workspace + 216, 2) == submissions())
-periodic = Periodic("main::ipc::transport::server::reply")
+periodic = Periodic("main::ipc::transport::recipient::reply")
 gdb.execute("continue")
 print("BLK030_PERIODIC_FLUSH_COMPLETE")
 periodic.delete()

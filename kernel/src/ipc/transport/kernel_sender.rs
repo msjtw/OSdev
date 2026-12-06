@@ -11,7 +11,7 @@ use crate::{
 };
 
 use super::super::state::{RequestState, next_request_id};
-use super::{channel, find_process, sleep, user::cancel_call};
+use super::{channel, find_process, sender::cancel_call, sleep};
 
 #[derive(Debug)]
 pub struct KernelReply {

@@ -1,6 +1,6 @@
-pub mod kernel;
-pub mod server;
-pub mod user;
+pub mod kernel_sender;
+pub mod recipient;
+pub mod sender;
 
 use serverlib::abi::KERNEL_SENDER_ID;
 

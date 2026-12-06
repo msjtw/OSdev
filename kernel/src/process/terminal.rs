@@ -50,7 +50,7 @@ fn authorize(kernel: &Kernel, proc: &Process) -> Result<(), Errno> {
 // Resolve session identity through an unfinished delivered application request.
 pub fn caller_session(kernel: &mut Kernel, proc: &Process, id: usize) -> Result<usize, Errno> {
     authorize(kernel, proc)?;
-    Ok(ipc::transport::server::caller_session(kernel, proc, id)?.unwrap_or(0))
+    Ok(ipc::transport::recipient::caller_session(kernel, proc, id)?.unwrap_or(0))
 }
 
 // Preserve existing TIOCSPGRP checks without storing terminal policy in the kernel.

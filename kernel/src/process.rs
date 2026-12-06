@@ -520,7 +520,7 @@ impl Process {
         // clean old ipc submissions
         if !self.ipc.outbox.is_empty() {
             let mut kernel = KERNEL.get().unwrap().lock();
-            ipc::transport::user::cancel_outbox(&mut kernel, self);
+            ipc::transport::sender::cancel_outbox(&mut kernel, self);
         }
         self.pagetable = pagetree;
         self.pagetable.heap_base = heap_base;
@@ -561,8 +561,8 @@ impl Process {
 
         {
             let mut kernel = KERNEL.get().unwrap().lock();
-            ipc::transport::user::cancel_call(&mut kernel, self);
-            ipc::transport::user::cancel_outbox(&mut kernel, self);
+            ipc::transport::sender::cancel_call(&mut kernel, self);
+            ipc::transport::sender::cancel_outbox(&mut kernel, self);
         }
 
         // Close before taking exit locks

@@ -1,4 +1,4 @@
-use crate::{ipc::transport::kernel, kernel::Kernel, process::ProcState};
+use crate::{ipc::transport::kernel_sender, kernel::Kernel, process::ProcState};
 use serverlib::abi::Message;
 
 pub(super) enum Status {
@@ -29,7 +29,7 @@ pub(super) fn check_last(
     }
 
     if let Some(id) = outstanding_poll_id {
-        if let Some(reply) = kernel::take_reply(kernel, server_pid, id) {
+        if let Some(reply) = kernel_sender::take_reply(kernel, server_pid, id) {
             return Status::Acknowledged {
                 id,
                 result: reply.result,
@@ -40,7 +40,7 @@ pub(super) fn check_last(
 }
 
 pub(super) fn send(kernel: &mut Kernel, destination: usize, message: Message) -> Option<usize> {
-    kernel::send(kernel, destination, message, None)
+    kernel_sender::send(kernel, destination, message, None)
         .ok()
         .flatten()
 }
