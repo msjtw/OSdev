@@ -256,11 +256,11 @@ unsafe fn timer(proc: Option<&mut Process>) {
         write_csr64!(stimecmp, next);
 
         crate::servers::uart::poll::tick();
-        crate::servers::blk::poll::tick();
 
         // wakeup timer sleeping processes
         {
             let mut kernel = KERNEL.get().unwrap().lock();
+            kernel.blk_poll.tick();
             for sleeping_proc in &mut kernel.process_table {
                 sleeping_proc.lock.lock_manual();
                 if sleeping_proc.state == ProcState::Sleeping

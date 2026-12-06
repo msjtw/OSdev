@@ -6,7 +6,6 @@ pub enum Level { Trace, Debug, Info, Error }
 type Logger = fn(Level, Arguments<'_>);
 static LOGGER: Once<Logger> = Once::new();
 
-/// Install an optional allocation-free diagnostic sink before initializing devices.
 pub fn set_logger(logger: Logger) {
     LOGGER.call_once(|| logger);
 }

@@ -1,4 +1,3 @@
-//! Per-open serialization. KERNEL orders waiter publication against wakeup.
 use crate::{KERNEL, lock::IntMutex, process::{Process, ProcState}};
 
 pub(super) struct Gate(IntMutex<bool>);

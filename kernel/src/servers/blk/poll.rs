@@ -4,17 +4,8 @@ use super::super::poll;
 use crate::KERNEL;
 use serverlib::{abi::Message, blk::POLL};
 
-static TIMER: state::TimerState = state::TimerState::new();
-
-pub fn tick() {
-    TIMER.tick();
-}
-
 pub fn service() {
     let mut kernel = KERNEL.get().unwrap().lock();
-    if let Some(due) = TIMER.take() {
-        kernel.blk_poll.tick(due);
-    }
     let Some(pid) = kernel.blk_poll.blk_pid() else {
         return;
     };

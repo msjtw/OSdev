@@ -43,27 +43,25 @@ fn unconfigured_destination_never_sends_and_configuration_clears_old_work() {
     let mut poll = poll::PollState::default();
     assert_eq!(poll.blk_pid(), None);
     for _ in 0..100 {
-        poll.tick(true);
+        poll.tick();
     }
     assert_eq!(poll.ready(), None);
     assert_eq!(poll.outstanding_poll_id(), None);
     poll = poll::PollState::new(19);
     assert_eq!(poll.blk_pid(), Some(19));
     assert_eq!(poll.ready(), None);
-    poll.tick(false);
-    assert_eq!(poll.ready(), Some((19, false)));
+    poll.tick();
+    assert_eq!(poll.ready(), Some((19, true)));
 }
 
 #[test]
 fn ticks_and_due_coalesce_while_a_request_is_outstanding() {
     let mut poll = poll::PollState::new(19);
-    poll.tick(false);
+    poll.tick();
     poll.mark_sent(101);
-    for _ in 0..100 {
-        poll.tick(false);
+    for _ in 0..1_001 {
+        poll.tick();
     }
-    poll.tick(true);
-    poll.tick(false);
     assert_eq!(poll.outstanding_poll_id(), Some(101));
     assert_eq!(poll.ready(), None);
     poll.mark_replied(101);
@@ -71,59 +69,39 @@ fn ticks_and_due_coalesce_while_a_request_is_outstanding() {
     poll.mark_sent(102);
     poll.mark_replied(102);
     assert_eq!(poll.ready(), None);
-    poll.tick(false);
+    poll.tick();
     assert_eq!(poll.ready(), Some((19, false)));
 }
 
 #[test]
 fn timer_polls_every_tick_and_flushes_on_the_first_and_every_thousand_after() {
-    let timer = poll::TimerState::new();
-    assert_eq!(timer.take(), None);
+    let mut poll = poll::PollState::new(19);
+    assert_eq!(poll.ready(), None);
     for i in 0..=2_000 {
-        timer.tick();
-        assert_eq!(timer.take(), Some(i % 1_000 == 0));
-        assert_eq!(timer.take(), None);
+        poll.tick();
+        assert_eq!(poll.ready(), Some((19, i % 1_000 == 0)));
+        poll.mark_sent(i);
+        poll.mark_replied(i);
+        assert_eq!(poll.ready(), None);
     }
-}
-
-#[test]
-fn timer_collection_retains_due_and_ticks_after_a_handoff() {
-    let timer = poll::TimerState::new();
-    timer.tick();
-    assert_eq!(timer.take(), Some(true));
-    // An interrupt after a collection must remain for the next collection.
-    timer.tick();
-    assert_eq!(timer.take(), Some(false));
-    // One due tick remains sticky through a long coalesced burst.
-    for _ in 0..999 {
-        timer.tick();
-    }
-    assert_eq!(timer.take(), Some(true));
-    assert_eq!(timer.take(), None);
-    timer.tick();
-    assert_eq!(timer.take(), Some(false));
 }
 
 #[test]
 fn flush_cadence_does_not_count_delivered_or_acknowledged_polls() {
-    let timer = poll::TimerState::new();
     let mut poll = poll::PollState::new(19);
-    timer.tick();
-    poll.tick(timer.take().unwrap());
+    poll.tick();
     poll.mark_sent(101);
     // The first notification is unacknowledged through the next flush deadline.
     for _ in 0..1_999 {
-        timer.tick();
+        poll.tick();
     }
-    poll.tick(timer.take().unwrap());
     assert_eq!(poll.ready(), None);
     poll.mark_replied(101);
     assert_eq!(poll.ready(), Some((19, true)));
     poll.mark_sent(102);
     poll.mark_replied(102);
     // Real tick 2001 is due, even though only two POLLs were delivered.
-    timer.tick();
-    poll.tick(timer.take().unwrap());
+    poll.tick();
     assert_eq!(poll.ready(), Some((19, true)));
 }
 
@@ -132,7 +110,7 @@ fn inbox_allocation_failure_retries_with_due_without_another_tick() {
     let mut poll = poll::PollState::new(19);
     let mut inbox = ipc::IpcState::default();
     let mut ids = structures::Counter::new();
-    poll.tick(true);
+    poll.tick();
     let failed_id = ipc::next_request_id(&mut ids).unwrap();
     FAIL.with(|flag| flag.set(true));
     let result = inbox.inbox.enqueue(
@@ -146,7 +124,7 @@ fn inbox_allocation_failure_retries_with_due_without_another_tick() {
     assert_eq!(poll.outstanding_poll_id(), None);
     assert_eq!(poll.ready(), Some((19, true)));
     assert!(inbox.get_pending_event().is_none());
-    poll.tick(false);
+    poll.tick();
     assert_eq!(poll.ready(), Some((19, true)));
     let id = ipc::next_request_id(&mut ids).unwrap();
     inbox.inbox
@@ -168,7 +146,7 @@ fn collecting_acknowledgements_does_not_accumulate_inbox_entries() {
     let mut inbox = ipc::IpcState::default();
     let mut ids = structures::Counter::new();
     for _ in 0..1000 {
-        poll.tick(false);
+        poll.tick();
         let id = ipc::next_request_id(&mut ids).unwrap();
         inbox.inbox
             .enqueue(
@@ -202,7 +180,7 @@ fn disabling_dead_peer_revokes_queued_delivered_or_completed_notification() {
         let mut poll = poll::PollState::new(19);
         let mut inbox = ipc::IpcState::default();
         let mut ids = structures::Counter::new();
-        poll.tick(false);
+        poll.tick();
         let id = ipc::next_request_id(&mut ids).unwrap();
         inbox.inbox
             .enqueue(
@@ -214,7 +192,7 @@ fn disabling_dead_peer_revokes_queued_delivered_or_completed_notification() {
             .unwrap();
         poll.mark_sent(id);
         inbox.inbox.get_mut(id).unwrap().state = state;
-        poll.tick(true);
+        poll.tick();
         let revoked = poll.disable().unwrap();
         assert_eq!(revoked, id);
         assert!(inbox.inbox.remove(revoked).is_some());
@@ -223,7 +201,7 @@ fn disabling_dead_peer_revokes_queued_delivered_or_completed_notification() {
         assert_eq!(poll.blk_pid(), None);
         assert_eq!(poll.ready(), None);
         assert_eq!(poll.disable(), None);
-        poll.tick(true);
+        poll.tick();
         assert_eq!(poll.ready(), None);
     }
 }
@@ -231,9 +209,9 @@ fn disabling_dead_peer_revokes_queued_delivered_or_completed_notification() {
 #[test]
 fn failed_acknowledgement_can_disable_without_retaining_pending_work() {
     let mut poll = poll::PollState::new(19);
-    poll.tick(false);
+    poll.tick();
     poll.mark_sent(101);
-    poll.tick(true);
+    poll.tick();
     poll.mark_replied(101);
     // Scheduler rejects a nonzero reply after collecting its completed entry.
     assert_eq!(poll.disable(), None);
@@ -247,13 +225,13 @@ fn failed_acknowledgement_can_disable_without_retaining_pending_work() {
 fn blk_and_uart_bookkeeping_are_independent() {
     let mut blk = poll::PollState::new(19);
     let mut uart = uart::PollState::new(29);
-    blk.tick(true);
+    blk.tick();
     assert_eq!(uart.ready(), None);
     blk.mark_sent(101);
     uart.tick();
     assert_eq!(uart.ready(), Some(29));
     uart.mark_sent(102);
-    blk.tick(true);
+    blk.tick();
     uart.mark_replied(102);
     assert_eq!(blk.outstanding_poll_id(), Some(101));
     assert_eq!(uart.outstanding_poll_id(), None);
