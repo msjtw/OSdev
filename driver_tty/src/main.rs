@@ -21,7 +21,6 @@ use serverlib::{
 
 serverlib::entry!(run);
 
-/// Validate startup configuration and serve requests through the shared event loop.
 fn run(args: Args) -> ! {
     if !matches!(args.len(), 2 | 4) {
         syscall::exit(runtime::EXIT_USAGE);
