@@ -165,7 +165,7 @@ pub fn request(request: VfsRequest) -> Result<VfsResponse, Errno> {
                 return node.map(VfsResponse::Node);
             }
             let (fs, inode) = lookup(&path)?;
-            Ok(VfsResponse::Node(node(&fs, inode)))
+            Ok(VfsResponse::Node(node(&fs, inode)?))
         }
         VfsRequest::Open { path, access } => {
             if path == "/dev" {
@@ -183,12 +183,12 @@ pub fn request(request: VfsRequest) -> Result<VfsResponse, Errno> {
                 return Ok(VfsResponse::Opened { handle, kind: NodeKind::Directory });
             }
             let (fs, inode) = lookup(&path)?;
-            let inode_ref = fs.get_inode_ref(inode);
+            let inode_ref = fs.get_inode_ref(inode).map_err(|_| Errno::EIO)?;
             let (open, kind) = if inode_ref.inode.is_dir() {
                 if !matches!(access, AccessMode::ReadOnly) {
                     return Err(Errno::EROFS);
                 }
-                let mut entries: Vec<DirectoryEntry> = fs.dir_get_entries(inode)
+                let mut entries: Vec<DirectoryEntry> = fs.dir_get_entries(inode).map_err(|_| Errno::EIO)?
                     .into_iter()
                     .map(|entry| DirectoryEntry {
                         inode: entry.inode as u64,
@@ -222,14 +222,14 @@ pub fn request(request: VfsRequest) -> Result<VfsResponse, Errno> {
                 return node.map(|node| VfsResponse::Metadata(node.metadata));
             }
             let (fs, inode) = lookup(&path)?;
-            Ok(VfsResponse::Metadata(node(&fs, inode).metadata))
+            Ok(VfsResponse::Metadata(node(&fs, inode)?.metadata))
         }
         VfsRequest::ReadAll { path } => {
             if let Some(data) = proc::read_all(&path) {
                 return data.map(VfsResponse::Data);
             }
             let (fs, inode) = lookup(&path)?;
-            let inode_ref = fs.get_inode_ref(inode);
+            let inode_ref = fs.get_inode_ref(inode).map_err(|_| Errno::EIO)?;
             if !inode_ref.inode.is_file() {
                 return Err(Errno::EISDIR);
             }
@@ -287,7 +287,7 @@ pub fn request(request: VfsRequest) -> Result<VfsResponse, Errno> {
                 };
                 (Arc::clone(fs), *inode)
             };
-            let size = usize::try_from(fs.get_inode_ref(inode).inode.size())
+            let size = usize::try_from(fs.get_inode_ref(inode).map_err(|_| Errno::EIO)?.inode.size())
                 .map_err(|_| Errno::EOVERFLOW)?;
             Ok(VfsResponse::Size(size))
         }
@@ -305,15 +305,19 @@ fn lookup(path: &str) -> Result<(Arc<Ext4>, u32), Errno> {
     } else {
         let mut parent = fs::ROOT_INODE;
         fs.generic_open(path, &mut parent, false, 0, &mut 0)
-            .map_err(|_| Errno::ENOENT)?
+            .map_err(|error| match error.error() {
+                ext4_rs::Errno::ENOENT => Errno::ENOENT,
+                ext4_rs::Errno::ENOTDIR => Errno::ENOTDIR,
+                _ => Errno::EIO,
+            })?
     };
     Ok((fs, inode))
 }
 
-fn node(fs: &Ext4, inode: u32) -> VfsNode {
-    let inode_ref = fs.get_inode_ref(inode);
+fn node(fs: &Ext4, inode: u32) -> Result<VfsNode, Errno> {
+    let inode_ref = fs.get_inode_ref(inode).map_err(|_| Errno::EIO)?;
     let inode = inode_ref.inode;
-    VfsNode {
+    Ok(VfsNode {
         kind: if inode.is_dir() {
             NodeKind::Directory
         } else {
@@ -332,7 +336,7 @@ fn node(fs: &Ext4, inode: u32) -> VfsNode {
             ctime: inode.ctime,
             btime: inode.i_crtime,
         },
-    }
+    })
 }
 
 pub fn open_file(proc: &mut Process, path: &str, access: AccessMode) -> Result<Arc<dyn FileOps>, Errno> {

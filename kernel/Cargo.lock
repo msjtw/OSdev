@@ -20,7 +20,7 @@ dependencies = [
 [[package]]
 name = "ext4_rs"
 version = "1.3.3"
-source = "git+https://github.com/yuoo655/ext4_rs?rev=066bc65689707ba87719ab8ad0657f06f51c4af9#066bc65689707ba87719ab8ad0657f06f51c4af9"
+source = "git+https://github.com/msjtw/ext4_rs?rev=b46c4d59898bc49b516577c12612c9c2b3fe8ff1#b46c4d59898bc49b516577c12612c9c2b3fe8ff1"
 dependencies = [
  "bitflags",
  "log",

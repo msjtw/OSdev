@@ -10,9 +10,11 @@ fs-write-probe = []
 serverlib = { path = "../serverlib", default-features = false }
 spin = "0.9"
 buddy_system_allocator = "0.12.0"
-ext4_rs = { git = "https://github.com/yuoo655/ext4_rs", rev = "066bc65689707ba87719ab8ad0657f06f51c4af9" }
+ext4_rs = { git = "https://github.com/msjtw/ext4_rs", rev = "b46c4d59898bc49b516577c12612c9c2b3fe8ff1" }
 
 [profile.dev]
+# Keep fallible metadata and IPC frames within the RV32 kernel stack.
+opt-level = 1
 panic = "abort"
 
 [profile.release]

@@ -78,12 +78,12 @@ impl IpcExt4Device {
 }
 
 impl Ext4BlockDevice for IpcExt4Device {
-    fn read_offset(&self, offset: usize) -> Vec<u8> {
-        self.read_exact(offset).expect("ext4 block read failed")
+    fn read_offset(&self, offset: usize) -> Result<Vec<u8>, ext4_rs::Ext4Error> {
+        self.read_exact(offset).map_err(|_| ext4_rs::Errno::EIO.into())
     }
 
-    fn write_offset(&self, _offset: usize, _data: &[u8]) {
-        panic!("attempted write to read-only ext4 root filesystem");
+    fn write_offset(&self, _offset: usize, _data: &[u8]) -> Result<(), ext4_rs::Ext4Error> {
+        Err(ext4_rs::Errno::EROFS.into())
     }
 }
 
@@ -99,9 +99,9 @@ pub fn flush(proc: &mut Process) -> Result<(), crate::errno::Errno> {
 
 fn mount() -> Result<(), ()> {
     let device: Arc<dyn Ext4BlockDevice> = Arc::new(IpcExt4Device);
-    let fs = Arc::new(Ext4::open(device));
+    let fs = Arc::new(Ext4::open(device).map_err(|_| ())?);
 
-    let entries = fs.dir_get_entries(ROOT_INODE);
+    let entries = fs.dir_get_entries(ROOT_INODE).map_err(|_| ())?;
     log::info!("ext4: mounted root with {} entries", entries.len());
 
     ROOT_FS.call_once(|| fs);
