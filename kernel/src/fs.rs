@@ -11,6 +11,7 @@ use crate::{
 };
 
 static ROOT_FS: Once<Arc<Ext4>> = Once::new();
+static WRITE_ELIGIBLE: Once<bool> = Once::new();
 pub(crate) const ROOT_INODE: u32 = 2;
 
 pub(crate) fn root() -> Option<Arc<Ext4>> {
@@ -45,6 +46,25 @@ pub(crate) fn with_process<T>(proc: &mut Process, f: impl FnOnce() -> T) -> T {
 }
 
 struct IpcExt4Device;
+
+fn le16(bytes: &[u8], offset: usize) -> u16 {
+    u16::from_le_bytes(bytes[offset..offset + 2].try_into().unwrap())
+}
+
+fn le32(bytes: &[u8], offset: usize) -> u32 {
+    u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap())
+}
+
+fn is_write_candidate(device: &IpcExt4Device) -> Result<bool, ()> {
+    let sb = device.read_exact(1024)?;
+    const CANDIDATE_INCOMPAT: u32 = 0xc2; // filetype, extents, 64bit
+    const CANDIDATE_RO_COMPAT: u32 = 0x3; // sparse_super, large_file
+    const CLEAN: u16 = 1;
+    Ok(le32(&sb, 0x5c) == 0
+        && le32(&sb, 0x60) == CANDIDATE_INCOMPAT
+        && le32(&sb, 0x64) == CANDIDATE_RO_COMPAT
+        && le16(&sb, 0x3a) == CLEAN)
+}
 
 impl IpcExt4Device {
     fn read_exact(&self, offset: usize) -> Result<Vec<u8>, ()> {
@@ -98,11 +118,16 @@ pub fn flush(proc: &mut Process) -> Result<(), crate::errno::Errno> {
 }
 
 fn mount() -> Result<(), ()> {
-    let device: Arc<dyn Ext4BlockDevice> = Arc::new(IpcExt4Device);
+    let device = IpcExt4Device;
+    let eligible = is_write_candidate(&device)?;
+    let device: Arc<dyn Ext4BlockDevice> = Arc::new(device);
     let fs = Arc::new(Ext4::open(device).map_err(|_| ())?);
 
     let entries = fs.dir_get_entries(ROOT_INODE).map_err(|_| ())?;
     log::info!("ext4: mounted root with {} entries", entries.len());
+    WRITE_ELIGIBLE.call_once(|| eligible);
+    log::info!("ext4: root read-only; write profile {}",
+        if eligible { "eligible" } else { "ineligible" });
 
     ROOT_FS.call_once(|| fs);
     Ok(())

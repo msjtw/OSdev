@@ -23,6 +23,15 @@ To create the kernel's rootfs image with programs from busybox (requires `mkfs.e
 ./kernel/mkrootfs.sh
 ```
 
+To build a separate image for the controlled ext4 write profile:
+
+```sh
+ROOTFS_PROFILE=write-candidate ./kernel/mkrootfs.sh /path/to/new-root.ext4
+```
+
+The output path must not already exist. The kernel recognizes the profile at
+mount time; the root remains read-only.
+
 
 ### Changing the configuration
 
