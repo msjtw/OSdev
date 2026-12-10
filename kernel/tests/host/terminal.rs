@@ -36,21 +36,26 @@ mod process {
             Some(1 << (signal - 1))
         }
     }
-    pub mod ipc {
-        pub fn caller_session(
-            _: &mut crate::kernel::Kernel,
-            _: &super::Process,
-            id: usize,
-        ) -> Result<Option<usize>, crate::errno::Errno> {
-            match id {
-                10 => Ok(Some(3)),
-                11 => Ok(None),
-                0 => Err(crate::errno::Errno::EINVAL),
-                _ => Err(crate::errno::Errno::ESRCH),
+}
+mod ipc {
+    pub mod transport {
+        pub mod recipient {
+            pub fn caller_session(
+                _: &mut crate::kernel::Kernel,
+                _: &crate::process::Process,
+                id: usize,
+            ) -> Result<Option<usize>, crate::errno::Errno> {
+                match id {
+                    10 => Ok(Some(3)),
+                    11 => Ok(None),
+                    0 => Err(crate::errno::Errno::EINVAL),
+                    _ => Err(crate::errno::Errno::ESRCH),
+                }
             }
         }
     }
 }
+
 mod kernel {
     #[derive(Default)]
     pub struct Kernel {

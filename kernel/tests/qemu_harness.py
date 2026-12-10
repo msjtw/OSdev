@@ -50,6 +50,7 @@ class QemuSession:
         gdb_socket: Path | None = None,
         start_paused: bool = False,
         read_only: bool = False,
+        block_debug: Path | None = None,
     ) -> None:
         self.kernel = kernel
         self.image = image
@@ -60,6 +61,7 @@ class QemuSession:
         self.gdb_socket = gdb_socket
         self.start_paused = start_paused
         self.read_only = read_only
+        self.block_debug = block_debug
         self.process: subprocess.Popen[bytes] | None = None
         self._output: queue.Queue[bytes | None] = queue.Queue()
         self._reader: threading.Thread | None = None
@@ -79,6 +81,7 @@ class QemuSession:
         if not self.image.is_file():
             raise QemuHarnessError(f"root filesystem image not found: {self.image}")
 
+        backing = f"blkdebug:{self.block_debug}:{self.image}" if self.block_debug else str(self.image)
         command = [
             self.qemu,
             "-machine",
@@ -94,7 +97,7 @@ class QemuSession:
             "-kernel",
             os.fspath(self.kernel),
             "-drive",
-            f"file={self.image},if=none,format=raw,id=rootfs"
+            f"file={backing},if=none,format=raw,id=rootfs"
             + (",readonly=on" if self.read_only else ""),
             "-device",
             "virtio-blk-device,drive=rootfs",

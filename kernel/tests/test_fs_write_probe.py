@@ -52,8 +52,8 @@ def build(profile, target, *, probe):
     return target / TARGET / profile / "main"
 
 
-def session(kernel, image):
-    return QemuSession(kernel=kernel, image=image, boot_timeout=90, command_timeout=30,
+def session(kernel, image, *, read_only=False):
+    return QemuSession(kernel=kernel, image=image, read_only=read_only, boot_timeout=90, command_timeout=30,
                        qemu=os.environ.get("QEMU_SYSTEM_RISCV32", "qemu-system-riscv32"))
 
 
@@ -96,7 +96,7 @@ def test_ext4_write_probe(candidate, profile, tmp_path, server_target_dir):
         check = subprocess.run(["e2fsck", "-fn", image], capture_output=True, text=True)
         assert check.returncode == 0, check.stdout + check.stderr
 
-        readback = session(normal, image)
+        readback = session(normal, image, read_only=True)
         readback.start()
         readback._wait_for(b"/ #", 90)
         for name, data in expected.items():

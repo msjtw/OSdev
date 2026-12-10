@@ -69,7 +69,7 @@ def test_external_debugger_observes_scheduled_init(tmp_path, rootfs_image):
         script.write_text(
             "set pagination off\n"
             f"target remote {socket}\n"
-            "break main::init_start\ncontinue\n"
+            "break main::init_bootstrap\ncontinue\n"
             "set language c\n"
             "printf \"BLK030_CURRENT=%p\\n\", 'main::CPU'.current\n"
             "detach\nquit\n"

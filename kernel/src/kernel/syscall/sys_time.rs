@@ -14,6 +14,11 @@ const CLOCK_MONOTONIC: usize = 1;
 // QEMU virt exposes a 10 MHz RISC-V time counter.
 const TIMEBASE_HZ: u64 = 10_000_000;
 
+pub(crate) fn filesystem_seconds() -> u32 {
+    let ticks = unsafe { read_csr64!(time) };
+    (ticks / TIMEBASE_HZ).min(u64::from(u32::MAX)) as u32
+}
+
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct Timespec64 {

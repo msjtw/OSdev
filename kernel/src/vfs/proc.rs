@@ -141,7 +141,10 @@ fn contents(file: ProcFile) -> Vec<u8> {
             text.into_bytes()
         }
         ProcFile::Version => b"rust-baremetal rv32 kernel\n".to_vec(),
-        ProcFile::Mounts => b"rootfs / ext4 ro 0 0\ndevfs /dev devfs rw 0 0\nprocfs /proc proc ro 0 0\n".to_vec(),
+        ProcFile::Mounts => {
+            let mode = if crate::fs::root_writable() { "rw" } else { "ro" };
+            alloc::format!("rootfs / ext4 {mode} 0 0\ndevfs /dev devfs rw 0 0\nprocfs /proc proc ro 0 0\n").into_bytes()
+        },
     }
 }
 

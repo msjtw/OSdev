@@ -19,6 +19,9 @@ pub enum Errno {
     ENOENT,       // No such file or directory.
     ENOTDIR,      // Not a directory.
     EISDIR,       // Is a directory.
+    EEXIST,
+    EFBIG,
+    ENOSPC,
     EROFS,        // Read-only filesystem.
     EIO,          // I/O error.
     EOVERFLOW,    // Value too large.
@@ -49,6 +52,9 @@ impl From<Errno> for usize {
             Errno::EMFILE => 24,
             Errno::ENOTTY => 25,
             Errno::ESPIPE => 29,
+            Errno::EEXIST => 17,
+            Errno::EFBIG => 27,
+            Errno::ENOSPC => 28,
             Errno::EROFS => 30,
             Errno::EPIPE => 32,
             Errno::ERANGE => 34,

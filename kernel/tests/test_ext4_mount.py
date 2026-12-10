@@ -55,8 +55,48 @@ def test_ext4_mount(candidate, tmp_path, kernel_binary, variant, expected):
         contents = session.run("cat /lorem.txt")
         assert contents.status == 0
         assert "Lorem ipsum" in contents.output
-        denied = session.run("printf x >/ext4-002")
-        assert denied.status != 0
-        assert "Read-only file system" in denied.output
+        mounts = session.run("cat /proc/mounts")
+        if variant == "candidate":
+            assert "rootfs / ext4 rw" in mounts.output
+            writes = session.run("printf first >/new && printf second >>/new && cp /new /copy")
+            assert writes.status == 0, writes.output
+            copied = session.run("cat /copy")
+            assert copied.status == 0 and "firstsecond" in copied.output
+        else:
+            assert "rootfs / ext4 ro" in mounts.output
+            denied = session.run("printf x >/ext4-002")
+            assert denied.status != 0
+            assert "Read-only file system" in denied.output
+    finally:
+        session.close()
+
+
+def test_writable_syscalls(candidate, kernel_binary, tmp_path):
+    from test_fs_write_probe import free_blocks, install
+
+    binary = tmp_path / "ext4-write"
+    obj = tmp_path / "ext4-write.o"
+    subprocess.run([
+        "clang", "--target=riscv32-unknown-none-elf", "-march=rv32ima", "-mabi=ilp32",
+        "-ffreestanding", "-fno-builtin", "-fno-stack-protector", "-msmall-data-limit=0",
+        "-O1", "-c", ROOT / "tests/user/ext4_write.c", "-o", obj,
+    ], check=True)
+    from pathlib import Path
+    sysroot = Path(subprocess.check_output(["rustc", "--print", "sysroot"], text=True).strip())
+    host = next(line[6:] for line in subprocess.check_output(["rustc", "-vV"], text=True).splitlines()
+                if line.startswith("host: "))
+    subprocess.run([sysroot / "lib/rustlib" / host / "bin/rust-lld", "-flavor", "gnu",
+                    "-m", "elf32lriscv", "-Ttext=0x10000", "--entry=_start", obj, "-o", binary], check=True)
+    image = tmp_path / "syscalls.ext4"
+    shutil.copyfile(candidate, image)
+    install(image, tmp_path, "writable-probe", binary.read_bytes())
+    install(image, tmp_path, "padding", b"P" * ((free_blocks(image) - 48) * 4096))
+    session = QemuSession(kernel=kernel_binary, image=image, boot_timeout=60, command_timeout=90,
+                          qemu=os.environ.get("QEMU_SYSTEM_RISCV32", "qemu-system-riscv32"))
+    try:
+        session.start()
+        session._wait_for(b"/ #", 60)
+        result = session.run("/writable-probe")
+        assert result.status == 0, f"failed at ext4_write.c:{result.status}\n{result.output}"
     finally:
         session.close()

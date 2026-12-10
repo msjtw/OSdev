@@ -20,8 +20,21 @@ pub use file::{AccessMode, DirectoryEntry, FileMetadata, NodeKind, VfsHandle, Vf
 
 pub const BLOCK_SIZE: usize = ext4_rs::BLOCK_SIZE;
 
-pub fn is_builtin_device(path: &str) -> bool {
-    dev::is_device(path)
+#[derive(Clone, Copy)]
+pub struct OpenOptions {
+    pub access: AccessMode,
+    pub create: bool,
+    pub exclusive: bool,
+    pub truncate: bool,
+    pub append: bool,
+    pub directory: bool,
+    pub mode: u16,
+}
+
+impl OpenOptions {
+    fn mutating(self) -> bool {
+        self.create || self.truncate || !matches!(self.access, AccessMode::ReadOnly)
+    }
 }
 
 pub fn resolve_path(cwd: &str, path: &str) -> Result<String, Errno> {
@@ -75,7 +88,7 @@ pub enum VfsRequest {
     },
     Open {
         path: String,
-        access: AccessMode,
+        options: OpenOptions,
     },
     Metadata {
         path: String,
@@ -90,7 +103,7 @@ pub enum VfsRequest {
     },
     Write {
         handle: VfsHandle,
-        offset: usize,
+        offset: Option<usize>,
         data: Vec<u8>,
     },
     ReadDir {
@@ -110,7 +123,7 @@ pub enum VfsResponse {
     Opened { handle: VfsHandle, kind: NodeKind },
     Metadata(FileMetadata),
     Data(Vec<u8>),
-    Written(usize),
+    Written { count: usize, position: usize },
     DirectoryEntry(Option<DirectoryEntry>),
     Size(usize),
     Closed,
@@ -167,26 +180,62 @@ pub fn request(request: VfsRequest) -> Result<VfsResponse, Errno> {
             let (fs, inode) = lookup(&path)?;
             Ok(VfsResponse::Node(node(&fs, inode)?))
         }
-        VfsRequest::Open { path, access } => {
+        VfsRequest::Open { path, options } => {
             if path == "/dev" {
-                if !matches!(access, AccessMode::ReadOnly) {
+                if options.mutating() {
                     return Err(Errno::EROFS);
                 }
                 let handle = insert_open(Ext4Open::Directory { entries: dev::directory_entries() })?;
                 return Ok(VfsResponse::Opened { handle, kind: NodeKind::Directory });
             }
             if path == "/proc" {
-                if !matches!(access, AccessMode::ReadOnly) {
+                if options.mutating() {
                     return Err(Errno::EROFS);
                 }
                 let handle = insert_open(Ext4Open::Directory { entries: proc::directory_entries() })?;
                 return Ok(VfsResponse::Opened { handle, kind: NodeKind::Directory });
             }
-            let (fs, inode) = lookup(&path)?;
-            let inode_ref = fs.get_inode_ref(inode).map_err(|_| Errno::EIO)?;
+            if path.starts_with("/dev/") || path.starts_with("/proc/") {
+                return Err(if options.mutating() { Errno::EROFS } else { Errno::ENOENT });
+            }
+            if options.mutating() && !fs::root_writable() {
+                return Err(Errno::EROFS);
+            }
+            let fs = fs::root().ok_or(Errno::ENOENT)?;
+            let existing = lookup_inode(&fs, &path);
+            let mut inode_ref = match existing {
+                Ok(inode) => {
+                    if options.create && options.exclusive {
+                        return Err(Errno::EEXIST);
+                    }
+                    fs.get_inode_ref(inode).map_err(ext4_error)?
+                }
+                Err(Errno::ENOENT) if options.create && !options.directory => {
+                    let (parent, name) = path.rsplit_once('/').ok_or(Errno::ENOENT)?;
+                    let parent = lookup_inode(&fs, parent)?;
+                    if !fs.get_inode_ref(parent).map_err(ext4_error)?.inode.is_dir() {
+                        return Err(Errno::ENOTDIR);
+                    }
+                    if options.truncate && matches!(options.access, AccessMode::ReadOnly) {
+                        return Err(Errno::EINVAL);
+                    }
+                    prepare_open()?;
+                    let mut created = fs.create(parent, name, 0o100000 | options.mode).map_err(ext4_error)?;
+                    let now = timestamp();
+                    created.inode.set_mode(0o100000 | options.mode);
+                    created.inode.set_atime(now);
+                    created.inode.set_mtime(now);
+                    created.inode.set_ctime(now);
+                    created.inode.set_i_crtime(now);
+                    fs.write_back_inode(&mut created).map_err(ext4_error)?;
+                    created
+                }
+                Err(error) => return Err(error),
+            };
+            let inode = inode_ref.inode_num;
             let (open, kind) = if inode_ref.inode.is_dir() {
-                if !matches!(access, AccessMode::ReadOnly) {
-                    return Err(Errno::EROFS);
+                if options.mutating() {
+                    return Err(Errno::EISDIR);
                 }
                 let mut entries: Vec<DirectoryEntry> = fs.dir_get_entries(inode).map_err(|_| Errno::EIO)?
                     .into_iter()
@@ -204,8 +253,16 @@ pub fn request(request: VfsRequest) -> Result<VfsResponse, Errno> {
                 }
                 (Ext4Open::Directory { entries }, NodeKind::Directory)
             } else if inode_ref.inode.is_file() {
-                if !matches!(access, AccessMode::ReadOnly) {
-                    return Err(Errno::EROFS);
+                if options.directory {
+                    return Err(Errno::ENOTDIR);
+                }
+                if options.truncate {
+                    if matches!(options.access, AccessMode::ReadOnly) {
+                        return Err(Errno::EINVAL);
+                    }
+                    prepare_open()?;
+                    fs.truncate_inode(&mut inode_ref, 0).map_err(ext4_error)?;
+                    stamp_modified(&fs, inode)?;
                 }
                 (Ext4Open::File { fs, inode }, NodeKind::File)
             } else {
@@ -265,8 +322,29 @@ pub fn request(request: VfsRequest) -> Result<VfsResponse, Errno> {
             offset,
             data,
         } => {
-            let _ = (handle, offset, data);
-            Err(Errno::EROFS)
+            if !fs::root_writable() {
+                return Err(Errno::EROFS);
+            }
+            let (fs, inode) = {
+                let opens = open_files().lock();
+                let Some(Ext4Open::File { fs, inode }) =
+                    opens.entries.get(handle.0).and_then(Option::as_ref)
+                else {
+                    return Err(Errno::EBADF);
+                };
+                (Arc::clone(fs), *inode)
+            };
+            let position = match offset {
+                Some(offset) => offset,
+                None => usize::try_from(fs.get_inode_ref(inode).map_err(ext4_error)?.inode.size())
+                    .map_err(|_| Errno::EFBIG)?,
+            };
+            position.checked_add(data.len()).ok_or(Errno::EFBIG)?;
+            let count = fs.write_at(inode, position, &data).map_err(ext4_error)?;
+            if count != 0 {
+                stamp_modified(&fs, inode)?;
+            }
+            Ok(VfsResponse::Written { count, position: position + count })
         }
         VfsRequest::ReadDir { handle, position } => {
             let opens = open_files().lock();
@@ -298,19 +376,57 @@ pub fn request(request: VfsRequest) -> Result<VfsResponse, Errno> {
     }
 }
 
+fn prepare_open() -> Result<(), Errno> {
+    let mut opens = open_files().lock();
+    if opens.entries.iter().all(Option::is_some) {
+        opens.entries.try_reserve(1).map_err(|_| Errno::ENOMEM)?;
+    }
+    Ok(())
+}
+
+fn ext4_error(error: ext4_rs::Ext4Error) -> Errno {
+    use ext4_rs::Errno as Ext;
+    match error.error() {
+        Ext::ENOENT => Errno::ENOENT,
+        Ext::ENOTDIR => Errno::ENOTDIR,
+        Ext::ENOSPC => Errno::ENOSPC,
+        Ext::EFBIG => Errno::EFBIG,
+        Ext::EROFS => Errno::EROFS,
+        Ext::EEXIST => Errno::EEXIST,
+        Ext::ENOMEM => Errno::ENOMEM,
+        Ext::EINVAL => Errno::EINVAL,
+        _ => Errno::EIO,
+    }
+}
+
+fn timestamp() -> u32 {
+    crate::kernel::syscall::sys_time::filesystem_seconds()
+}
+
+fn stamp_modified(fs: &Ext4, inode: u32) -> Result<(), Errno> {
+    let mut inode = fs.get_inode_ref(inode).map_err(ext4_error)?;
+    let now = timestamp();
+    inode.inode.set_mtime(now);
+    inode.inode.set_ctime(now);
+    fs.write_back_inode(&mut inode).map_err(ext4_error)
+}
+
+fn lookup_inode(fs: &Ext4, path: &str) -> Result<u32, Errno> {
+    if path.split('/').any(|name| name.len() > 255) {
+        return Err(Errno::ENAMETOOLONG);
+    }
+    let mut inode = fs::ROOT_INODE;
+    // Pass a single component at a time: the fork's multi-component parser
+    // uses character indices to slice byte offsets.
+    for name in path.split('/').filter(|name| !name.is_empty()) {
+        inode = fs.generic_open(name, &mut inode, false, 0, &mut 0).map_err(ext4_error)?;
+    }
+    Ok(inode)
+}
+
 fn lookup(path: &str) -> Result<(Arc<Ext4>, u32), Errno> {
     let fs = fs::root().ok_or(Errno::ENOENT)?;
-    let inode = if path.is_empty() || path == "/" {
-        fs::ROOT_INODE
-    } else {
-        let mut parent = fs::ROOT_INODE;
-        fs.generic_open(path, &mut parent, false, 0, &mut 0)
-            .map_err(|error| match error.error() {
-                ext4_rs::Errno::ENOENT => Errno::ENOENT,
-                ext4_rs::Errno::ENOTDIR => Errno::ENOTDIR,
-                _ => Errno::EIO,
-            })?
-    };
+    let inode = lookup_inode(&fs, path)?;
     Ok((fs, inode))
 }
 
@@ -339,18 +455,18 @@ fn node(fs: &Ext4, inode: u32) -> Result<VfsNode, Errno> {
     })
 }
 
-pub fn open_file(proc: &mut Process, path: &str, access: AccessMode) -> Result<Arc<dyn FileOps>, Errno> {
-    if let Some(target) = dev::open(proc, path, access) {
+pub fn open_file(proc: &mut Process, path: &str, options: OpenOptions) -> Result<Arc<dyn FileOps>, Errno> {
+    if let Some(target) = dev::open(proc, path, options.access) {
         return target;
     }
-    if let Some(target) = proc::open(path, access) {
-        return target;
+    if let Some(target) = proc::open(path, options.access) {
+        return if options.mutating() { Err(Errno::EROFS) } else { target };
     }
     match crate::fs::with_process(proc, || request(VfsRequest::Open {
         path: String::from(path),
-        access,
+        options,
     }))? {
-        VfsResponse::Opened { handle, kind } => Ok(Arc::new(openfd::OpenFD::new(handle, kind))),
+        VfsResponse::Opened { handle, kind } => Ok(Arc::new(openfd::OpenFD::new(handle, kind, options.append))),
         _ => Err(Errno::EIO),
     }
 }

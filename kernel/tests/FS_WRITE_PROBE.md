@@ -29,5 +29,34 @@ Failure images and serial logs are saved under `kernel/build/test-artifacts/`.
 
 The original M-004 probe was blocked by the old library's 16 GiB size limit
 narrowing to zero on RV32 and an unsigned subtraction in overwrite allocation.
-The pinned fork fixes both. This verifies the controlled image over real BLK
-IPC; writable `openat` and VFS remain EXT4-006 work.
+The pinned fork fixes both. The boot probe verifies the controlled image over
+real BLK IPC independently of the writable VFS used by a normal kernel.
+
+## EXT4-007: normal-kernel durability
+
+`tests/test_ext4_durability.py` uses the normal writable mount. The sync case
+checks the syscall return before stopping QEMU from the host. The poweroff
+case uses `poweroff -n -f` so BusyBox does not issue a preliminary sync.
+Both cases compare host dumps and require a clean offline `e2fsck -fn`, then
+compare file contents and `statx` metadata after rebooting the same image.
+Separate cases inject a one-shot QEMU `blkdebug` flush error, verify the
+syscall or shutdown reports the failure, and verify a successful retry.
+
+Validation uses fork revision `b46c4d59898bc49b516577c12612c9c2b3fe8ff1`
+and the 32 MiB BusyBox candidate with `filetype extent 64bit sparse_super
+large_file`. The focused debug runs passed all four cases; the driver host
+suite passed 22 tests.
+
+```sh
+# From the repository root
+cargo +nightly test --manifest-path driver_blk/Cargo.toml --test host --locked
+ROOTFS_PROFILE=write-candidate ./kernel/mkrootfs.sh /path/to/fresh.ext4
+# From kernel/
+RUSTUP_TOOLCHAIN=nightly uv run pytest -q --kernel-profile=release --rootfs-image=/path/to/fresh.ext4
+```
+
+The full release run passed 114 of 117 cases, including all four durability
+cases. Three stale tests were corrected: the scheduled-init debugger
+breakpoint, the terminal test's IPC stub path, and the VFS test's assumption
+that every root was read-only. All three passed when rerun with the same
+release profile and base image. No full debug run was required.

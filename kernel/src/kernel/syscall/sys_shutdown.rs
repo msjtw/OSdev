@@ -55,12 +55,13 @@ pub fn sys_reboot(proc: &mut Process) {
 }
 
 fn shutdown(proc: &mut Process, command: u32) {
-    if crate::fs::flush(proc).is_err() {
-        proc.trapframe.a0 = Errno::EIO.into();
-        return;
-    }
-    unsafe { write_volatile(QEMU_VIRT_SYSCON as *mut u32, command) };
-    loop {
-        core::hint::spin_loop();
-    }
+    proc.trapframe.a0 = match crate::fs::flush_then(proc, || {
+        unsafe { write_volatile(QEMU_VIRT_SYSCON as *mut u32, command) };
+        loop {
+            core::hint::spin_loop();
+        }
+    }) {
+        Ok(()) => unreachable!("shutdown completion returned"),
+        Err(error) => error.into(),
+    };
 }

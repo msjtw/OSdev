@@ -5,27 +5,71 @@ use crate::{
     lock::IntMutex,
     process::{
         Process,
-        fd::FileOps,
+        fd::{FileOps, Iovec},
         poll::PollEvents,
     },
-    virtmemory::{copy_in_cont, copy_out_cont},
+    virtmemory::{copy_in, copy_in_slice, copy_out_cont},
 };
 
 pub struct OpenFD {
     handle: VfsHandle,
     kind: NodeKind,
+    append: bool,
     position: IntMutex<usize>,
     gate: super::gate::Gate,
 }
 
 impl OpenFD {
-    pub fn new(handle: VfsHandle, kind: NodeKind) -> Self {
+    pub fn new(handle: VfsHandle, kind: NodeKind, append: bool) -> Self {
         Self {
             handle,
             kind,
+            append,
             position: IntMutex::new(0),
             gate: super::gate::Gate::new(),
         }
+    }
+
+    fn write_bytes(&self, proc: &mut Process, data: alloc::vec::Vec<u8>) -> Result<usize, Errno> {
+        if self.kind != NodeKind::File {
+            return Err(Errno::EROFS);
+        }
+        if data.is_empty() {
+            return Ok(0);
+        }
+        let _serial = self.gate.enter(proc);
+        let offset = if self.append { None } else { Some(*self.position.lock()) };
+        let VfsResponse::Written { count, position } = crate::fs::with_process(proc, || {
+            request(VfsRequest::Write { handle: self.handle, offset, data })
+        })? else {
+            return Err(Errno::EIO);
+        };
+        *self.position.lock() = position;
+        Ok(count)
+    }
+
+    fn write_vectors(&self, proc: &mut Process, base: usize, count: usize) -> Result<usize, Errno> {
+        let mut data = alloc::vec::Vec::new();
+        for index in 0..count {
+            let copied = (|| {
+                let addr = base.checked_add(index * core::mem::size_of::<Iovec>()).ok_or(Errno::EFAULT)?;
+                let iov = copy_in::<Iovec>(&mut proc.pagetable, addr).map_err(|_| Errno::EFAULT)?;
+                let start = data.len();
+                let end = start.checked_add(iov.len).ok_or(Errno::EINVAL)?;
+                data.try_reserve(iov.len).map_err(|_| Errno::ENOMEM)?;
+                data.resize(end, 0);
+                if copy_in_slice(&mut proc.pagetable, iov.base, &mut data[start..]).is_err() {
+                    data.truncate(start);
+                    return Err(Errno::EFAULT);
+                }
+                Ok(())
+            })();
+            if let Err(error) = copied {
+                if data.is_empty() { return Err(error); }
+                break;
+            }
+        }
+        self.write_bytes(proc, data)
     }
 
 }
@@ -79,21 +123,16 @@ impl FileOps for OpenFD {
     }
 
     fn write(&self, proc: &mut Process, addr: usize, len: usize) -> Result<usize, Errno> {
-        if self.kind != NodeKind::File {
-            return Err(Errno::EROFS);
-        }
-        let data =
-            copy_in_cont::<u8>(&mut proc.pagetable, addr, len).map_err(|()| Errno::EFAULT)?;
-        let position = *self.position.lock();
-        let VfsResponse::Written(written) = request(VfsRequest::Write {
-            handle: self.handle,
-            offset: position,
-            data,
-        })?
-        else {
-            return Err(Errno::EIO);
-        };
-        Ok(written)
+        let mut data = alloc::vec::Vec::new();
+        data.try_reserve_exact(len).map_err(|_| Errno::ENOMEM)?;
+        data.resize(len, 0);
+        copy_in_slice(&mut proc.pagetable, addr, &mut data).map_err(|_| Errno::EFAULT)?;
+        self.write_bytes(proc, data)
+    }
+
+    fn write_vectored(&self, proc: &mut Process, base: usize, count: usize)
+        -> Option<Result<usize, Errno>> {
+        Some(self.write_vectors(proc, base, count))
     }
 
     fn ioctl(&self, _proc: &mut Process, _op: usize, _arg: usize) -> Result<usize, Errno> {

@@ -4,7 +4,7 @@ mod sys_memory;
 mod sys_proc;
 mod sys_signals;
 mod sys_shutdown;
-mod sys_time;
+pub(crate) mod sys_time;
 mod sys_tty;
 
 use crate::{

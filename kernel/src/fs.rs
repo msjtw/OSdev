@@ -55,11 +55,15 @@ pub(crate) fn with_process<T>(proc: &mut Process, f: impl FnOnce() -> T) -> T {
 
 struct IpcExt4Device;
 
+pub(crate) fn root_writable() -> bool {
+    !cfg!(feature = "fs-write-probe") && WRITE_ELIGIBLE.get() == Some(&true) && !WRITE_STATE.faulted()
+}
+
 fn writes_enabled() -> bool {
     #[cfg(feature = "fs-write-probe")]
     return write_probe::writes_enabled();
     #[cfg(not(feature = "fs-write-probe"))]
-    false
+    root_writable()
 }
 
 fn le16(bytes: &[u8], offset: usize) -> u16 {
@@ -156,9 +160,16 @@ pub fn mount_root(proc: &mut Process, pid: usize) -> Result<(), ()> {
     with_process(proc, || mount())
 }
 
-pub fn flush(proc: &mut Process) -> Result<(), crate::errno::Errno> {
+pub fn flush(proc: &mut Process) -> Result<(), Errno> {
+    flush_then(proc, || {})
+}
+
+/// Keep other filesystem operations out until the post-flush action runs.
+pub(crate) fn flush_then(proc: &mut Process, complete: impl FnOnce()) -> Result<(), Errno> {
     let _gate = MOUNT_GATE.call_once(Gate::new).enter(proc);
-    CLIENT.get().ok_or(Errno::ENXIO)?.flush(proc)
+    CLIENT.get().ok_or(Errno::ENXIO)?.flush(proc)?;
+    complete();
+    Ok(())
 }
 
 fn mount() -> Result<(), ()> {
@@ -172,7 +183,8 @@ fn mount() -> Result<(), ()> {
     let entries = fs.dir_get_entries(ROOT_INODE).map_err(|_| ())?;
     log::info!("ext4: mounted root with {} entries", entries.len());
     WRITE_ELIGIBLE.call_once(|| eligible && writable);
-    log::info!("ext4: root read-only; write profile {}",
+    log::info!("ext4: root {}; write profile {}",
+        if writes_enabled() { "read-write" } else { "read-only" },
         if eligible { "eligible" } else { "ineligible" });
 
     ROOT_FS.call_once(|| fs);

@@ -6,9 +6,18 @@ use crate::{errno::Errno, process::Process};
 
 use super::poll::PollEvents;
 
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Iovec {
+    pub base: usize,
+    pub len: usize,
+}
+
 pub trait FileOps: Send + Sync {
     fn read(&self, proc: &mut Process, addr: usize, len: usize) -> Result<usize, Errno>;
     fn write(&self, proc: &mut Process, addr: usize, len: usize) -> Result<usize, Errno>;
+    fn write_vectored(&self, _proc: &mut Process, _base: usize, _count: usize)
+        -> Option<Result<usize, Errno>> { None }
     fn ioctl(&self, proc: &mut Process, op: usize, arg: usize) -> Result<usize, Errno>;
 
     fn seek(&self, _proc: &mut Process, _offset: isize, _whence: usize) -> Result<usize, Errno> {
@@ -62,6 +71,17 @@ impl FdTable {
             Some(Some(entry)) => Ok(Arc::clone(&entry.descriptor)),
             _ => Err(Errno::EBADF),
         }
+    }
+
+    /// Reserve capacity before an open that may change the filesystem.
+    pub(crate) fn prepare_open(&mut self) -> Result<(), Errno> {
+        if self.0.iter().any(Option::is_none) {
+            return Ok(());
+        }
+        if self.0.len() >= MAX_FDS {
+            return Err(Errno::EMFILE);
+        }
+        self.0.try_reserve(1).map_err(|_| Errno::ENOMEM)
     }
 
     // Insert fd into first empty fd slot

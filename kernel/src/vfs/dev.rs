@@ -39,10 +39,6 @@ fn device(path: &str) -> Option<Device> {
     }
 }
 
-pub(super) fn is_device(path: &str) -> bool {
-    device(path).is_some()
-}
-
 fn metadata(inode: u64, mode: u16) -> FileMetadata {
     FileMetadata {
         inode,

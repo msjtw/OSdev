@@ -1,7 +1,7 @@
 use crate::{
     errno::Errno, log, process::{
         Process,
-        fd::{FileDescriptor, FD_CLOEXEC},
+        fd::{FileDescriptor, Iovec, FD_CLOEXEC},
         pipe::new_pipe,
         poll,
     }, vfs, virtmemory::{copy_in, copy_in_str, copy_out, copy_out_cont},
@@ -143,13 +143,16 @@ pub fn sys_lseek(proc: &mut Process) {
     };
 }
 
-// Open a regular file from the read-only ext4 root filesystem.
+// Linux RISC-V openat(2).
 pub fn sys_openat(proc: &mut Process) {
     const AT_FDCWD: usize = (-100isize) as usize;
 
     const O_ACCMODE: usize = 3;
     const O_CREAT: usize = 0x40;
+    const O_EXCL: usize = 0x80;
     const O_TRUNC: usize = 0x200;
+    const O_APPEND: usize = 0x400;
+    const O_DIRECTORY: usize = 0x10000;
 
     let dirfd = proc.trapframe.a0;
     let path_addr = proc.trapframe.a1;
@@ -169,6 +172,7 @@ pub fn sys_openat(proc: &mut Process) {
                 return;
             }
 
+            let directory = path.ends_with('/') || flags & O_DIRECTORY != 0;
             let path = match vfs::resolve_path(proc.cwd.as_deref().unwrap_or("/"), &path) {
                 Ok(path) => path,
                 Err(error) => {
@@ -176,11 +180,6 @@ pub fn sys_openat(proc: &mut Process) {
                     return;
                 }
             };
-            if flags & (O_CREAT | O_TRUNC) != 0 && !vfs::is_builtin_device(&path) {
-                proc.trapframe.a0 = Errno::EROFS.into();
-                return;
-            }
-
             let access = match flags & O_ACCMODE {
                 0 => vfs::AccessMode::ReadOnly,
                 1 => vfs::AccessMode::WriteOnly,
@@ -196,7 +195,20 @@ pub fn sys_openat(proc: &mut Process) {
                 vfs::AccessMode::ReadWrite => (true, true),
             };
 
-            proc.trapframe.a0 = match vfs::open_file(proc, &path, access) {
+            if let Err(error) = proc.fds.prepare_open() {
+                proc.trapframe.a0 = error.into();
+                return;
+            }
+            let options = vfs::OpenOptions {
+                access,
+                create: flags & O_CREAT != 0,
+                exclusive: flags & O_EXCL != 0,
+                truncate: flags & O_TRUNC != 0,
+                append: flags & O_APPEND != 0,
+                directory,
+                mode: (proc.trapframe.a3 & 0o777) as u16,
+            };
+            proc.trapframe.a0 = match vfs::open_file(proc, &path, options) {
                 Ok(target) => {
                     match proc.fds.push_with_flags(Arc::new(FileDescriptor {
                     target,
@@ -254,8 +266,7 @@ struct Statx {
 // Stax size assertion
 const _: [(); 256] = [(); core::mem::size_of::<Statx>()];
 
-// Linux RISC-V statx(2). Only the mounted read-only root filesystem is
-// currently supported.
+// Linux RISC-V statx(2), using pathname metadata.
 pub fn sys_statx(proc: &mut Process) {
     const AT_FDCWD: usize = (-100isize) as usize;
     const STATX_BASIC_STATS: u32 = 0x07ff;
@@ -420,11 +431,9 @@ pub fn sys_writev(proc: &mut Process) {
         return;
     }
 
-    #[repr(C)]
-    #[derive(Clone, Copy)]
-    struct Iovec {
-        iov_base: usize,
-        iov_len: usize,
+    if let Some(result) = descriptor.target.write_vectored(proc, iov_base, iovcnt) {
+        proc.trapframe.a0 = result.unwrap_or_else(Into::into);
+        return;
     }
 
     let iovec_size = core::mem::size_of::<Iovec>();
@@ -454,14 +463,14 @@ pub fn sys_writev(proc: &mut Process) {
             }
         };
 
-        match descriptor.target.write(proc, iovec.iov_base, iovec.iov_len) {
+        match descriptor.target.write(proc, iovec.base, iovec.len) {
             Ok(count) => {
                 let Some(total) = written.checked_add(count) else {
                     proc.trapframe.a0 = Errno::EINVAL.into();
                     return;
                 };
                 written = total;
-                if count < iovec.iov_len {
+                if count < iovec.len {
                     proc.trapframe.a0 = written;
                     return;
                 }

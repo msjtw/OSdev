@@ -24,7 +24,7 @@ def test_procfs_content_reaches_eof_and_is_readonly(qemu):
         ("/proc/uptime", "."),
         ("/proc/meminfo", "MemTotal:"),
         ("/proc/version", "rv32 kernel"),
-        ("/proc/mounts", "rootfs / ext4 ro"),
+        ("/proc/mounts", "rootfs / ext4 r"),
     ):
         result = qemu.run(f"cat {path}")
         assert result.status == 0, result.output
