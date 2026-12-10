@@ -1,5 +1,7 @@
 use alloc::{sync::Arc, vec, vec::Vec};
 
+#[cfg(feature = "fs-write-probe")]
+pub(crate) mod write_probe;
 mod transfer;
 
 use ext4_rs::{BLOCK_SIZE, BlockDevice as Ext4BlockDevice, Ext4};
@@ -51,8 +53,13 @@ pub(crate) fn with_process<T>(proc: &mut Process, f: impl FnOnce() -> T) -> T {
     result
 }
 
-struct IpcExt4Device {
-    writes_enabled: bool,
+struct IpcExt4Device;
+
+fn writes_enabled() -> bool {
+    #[cfg(feature = "fs-write-probe")]
+    return write_probe::writes_enabled();
+    #[cfg(not(feature = "fs-write-probe"))]
+    false
 }
 
 fn le16(bytes: &[u8], offset: usize) -> u16 {
@@ -123,7 +130,7 @@ impl Ext4BlockDevice for IpcExt4Device {
     }
 
     fn write_offset(&self, offset: usize, data: &[u8]) -> Result<(), ext4_rs::Ext4Error> {
-        if !self.writes_enabled || WRITE_STATE.faulted() {
+        if !writes_enabled() || WRITE_STATE.faulted() {
             return Err(ext4_rs::Errno::EROFS.into());
         }
         if data.is_empty() {
@@ -155,14 +162,16 @@ pub fn flush(proc: &mut Process) -> Result<(), crate::errno::Errno> {
 }
 
 fn mount() -> Result<(), ()> {
-    let device = IpcExt4Device { writes_enabled: false };
+    let device = IpcExt4Device;
     let eligible = is_write_candidate(&device)?;
+    let writable = CLIENT.get().ok_or(())?.writable();
+    log::info!("ext4: block device {}", if writable { "writable" } else { "read-only" });
     let device: Arc<dyn Ext4BlockDevice> = Arc::new(device);
     let fs = Arc::new(Ext4::open(device).map_err(|_| ())?);
 
     let entries = fs.dir_get_entries(ROOT_INODE).map_err(|_| ())?;
     log::info!("ext4: mounted root with {} entries", entries.len());
-    WRITE_ELIGIBLE.call_once(|| eligible);
+    WRITE_ELIGIBLE.call_once(|| eligible && writable);
     log::info!("ext4: root read-only; write profile {}",
         if eligible { "eligible" } else { "ineligible" });
 

@@ -10,6 +10,7 @@ use serverlib::{abi::Message, blk, error::Error};
 pub struct Client {
     pid: usize,
     geometry: blk::Geometry,
+    writable: bool,
 }
 
 fn buffer(size: usize) -> Result<Vec<u8>, Errno> {
@@ -26,6 +27,7 @@ fn decode(raw: usize) -> Result<usize, Errno> {
         Error::EINTR => Errno::EINTR,
         Error::EAGAIN => Errno::EAGAIN,
         Error::ENOMEM => Errno::ENOMEM,
+        Error::EROFS => Errno::EROFS,
         Error::EFAULT => Errno::EFAULT,
         Error::EINVAL => Errno::EINVAL,
         Error::ENOSYS => Errno::ENOSYS,
@@ -62,7 +64,14 @@ impl Client {
             .block_count
             .checked_mul(u64::from(geometry.block_size))
             .ok_or(Errno::EOVERFLOW)?;
-        Ok(Self { pid, geometry })
+        let writable = ipc::transport::kernel_sender::call(
+            proc, pid, Message { operation: blk::CAPABILITIES, ..Message::default() }, None,
+        ).is_ok_and(|reply| reply.result == 1 && reply.reply_length == 0 && reply.data.is_none());
+        Ok(Self { pid, geometry, writable })
+    }
+
+    pub fn writable(&self) -> bool {
+        self.writable
     }
 
     pub fn geometry(&self) -> blk::Geometry {
@@ -102,6 +111,9 @@ impl Client {
 
     /// Success means cache acceptance, not durable storage.
     pub fn write(&self, proc: &mut Process, index: u64, input: &[u8]) -> Result<(), Errno> {
+        if !self.writable() {
+            return Err(Errno::EROFS);
+        }
         let message = self.request(index, input.len(), blk::WRITE_BLOCK)?;
         let mut data = buffer(input.len())?;
         data.copy_from_slice(input);

@@ -173,6 +173,8 @@ fn init_bootstrap() -> ! {
         .blk_pid()
         .expect("BLK not configured");
     fs::mount_root(proc, blk_pid).expect("ext4 root mount failed");
+    #[cfg(feature = "fs-write-probe")]
+    fs::write_probe::run(proc).expect("ext4 write probe failed");
     proc.kexec_with_env(
         String::from("/bin/busybox"),
         vec!["busybox", "sh", "-i"],

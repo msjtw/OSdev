@@ -32,6 +32,7 @@ def candidate(tmp_path_factory):
 
 @pytest.mark.parametrize(("variant", "expected"), [
     ("candidate", "write profile eligible"),
+    ("read-only-device", "write profile eligible"),
     ("legacy", "write profile ineligible"),
 ])
 def test_ext4_mount(candidate, tmp_path, kernel_binary, variant, expected):
@@ -43,10 +44,13 @@ def test_ext4_mount(candidate, tmp_path, kernel_binary, variant, expected):
         kernel=kernel_binary, image=image,
         qemu=os.environ.get("QEMU_SYSTEM_RISCV32", "qemu-system-riscv32"),
         boot_timeout=60, command_timeout=20,
+        read_only=variant == "read-only-device",
     )
     try:
         session.start()
         session._wait_for(expected.encode(), 60)
+        mode = "read-only" if variant == "read-only-device" else "writable"
+        assert f"ext4: block device {mode}" in session.transcript
         session._wait_for(b"/ #", 60)
         contents = session.run("cat /lorem.txt")
         assert contents.status == 0

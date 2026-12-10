@@ -49,7 +49,11 @@ impl<D: Device> Service<D> {
             return Err(Error::EPERM);
         }
         blk::validate(&m)?;
+        if m.operation == blk::WRITE_BLOCK && !self.cache.writable() {
+            return Err(Error::EROFS);
+        }
         match m.operation {
+            blk::CAPABILITIES => finish(&mut reply, request.id, Ok(usize::from(self.cache.writable())), None),
             blk::INFO => finish(
                 &mut reply,
                 request.id,
@@ -101,7 +105,7 @@ impl<D: Device> Service<D> {
         mut reply: impl FnMut(usize, Result<usize>, Option<&[u8]>) -> Result<()>,
     ) -> Result<()> {
         if self.due && !self.periodic {
-            if !self.cache.has_dirty() {
+            if !self.cache.has_dirty() && !self.cache.last_flush_failed() {
                 if self.replies.is_empty() {
                     self.due = false;
                 }
@@ -126,10 +130,9 @@ impl<D: Device> Service<D> {
                         Some(&completion.data)
                     },
                 )?,
-                None => {
-                    self.periodic = false;
-                    self.due |= completion.result.is_err();
-                }
+                // Failed barriers remain marked in the cache. Retry on a
+                // flush-due tick rather than on every progress call.
+                None => self.periodic = false,
             }
         }
         Ok(())

@@ -86,20 +86,20 @@ mod process {
 
 mod ipc {
     use crate::{abi::Message, errno::Errno, process::Process};
-    use std::cell::RefCell;
+    use std::{cell::RefCell, collections::VecDeque};
 
     type Reply = (usize, Option<Vec<u8>>, usize);
 
     thread_local! {
-        static NEXT: RefCell<Option<(usize, [usize; 6], Reply)>> = const { RefCell::new(None) };
+        static NEXT: RefCell<VecDeque<(usize, [usize; 6], Reply)>> = const { RefCell::new(VecDeque::new()) };
     }
 
     pub fn expect(operation: usize, args: [usize; 6], reply: Reply) {
-        NEXT.with(|next| *next.borrow_mut() = Some((operation, args, reply)));
+        NEXT.with(|next| next.borrow_mut().push_back((operation, args, reply)));
     }
 
     pub mod transport {
-        pub mod kernel {
+        pub mod kernel_sender {
             use super::super::NEXT;
             use crate::{abi::Message, errno::Errno, process::Process};
 
@@ -114,7 +114,7 @@ mod ipc {
             ) -> Result<KernelReply, Errno> {
                 assert_eq!(pid, 19);
                 NEXT.with(|next| {
-                    let (operation, args, reply) = next.borrow_mut().take().expect("unexpected IPC");
+                    let (operation, args, reply) = next.borrow_mut().pop_front().expect("unexpected IPC");
                     assert_eq!(message.operation, operation);
                     assert_eq!(message.args, args);
                     Ok(KernelReply {
@@ -131,6 +131,9 @@ mod ipc {
 fn open(size: u32, count: u64) -> Result<client::Client> {
     ipc::expect(blk::INFO, [0, 0, 16, 0, 0, 0],
         (0, Some(blk::Geometry { block_size: size, block_count: count }.to_bytes().to_vec()), 16));
+    if size == 512 && count != 0 && count.checked_mul(512).is_some() {
+        ipc::expect(blk::CAPABILITIES, [0; 6], (1, None, 0));
+    }
     client::Client::open(&mut process::Process, 19).map_err(|_| Error::EIO)
 }
 
@@ -177,4 +180,17 @@ fn write_flush_results_and_server_errors() {
     assert!(matches!(client.flush(&mut process::Process), Err(errno::Errno::EFAULT)));
     ipc::expect(blk::FLUSH, [0; 6], (0, Some(vec![]), 0));
     assert!(client.flush(&mut process::Process).is_err());
+}
+
+#[test]
+fn capability_must_be_affirmative_and_payload_free() {
+    for reply in [(0, None, 0), (Error::ENOSYS.into_raw(), None, 0), (3, None, 0),
+                  (1, Some(vec![]), 0), (1, None, 1)] {
+        ipc::expect(blk::INFO, [0, 0, 16, 0, 0, 0],
+            (0, Some(blk::Geometry { block_size: 512, block_count: 10 }.to_bytes().to_vec()), 16));
+        ipc::expect(blk::CAPABILITIES, [0; 6], reply);
+        let client = client::Client::open(&mut process::Process, 19).unwrap();
+        assert!(!client.writable());
+        assert!(matches!(client.write(&mut process::Process, 0, &[0; 512]), Err(errno::Errno::EROFS)));
+    }
 }

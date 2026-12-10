@@ -17,6 +17,7 @@ const STATUS_OK: u8 = 0;
 const STATUS_IOERR: u8 = 1;
 const STATUS_UNSUPP: u8 = 2;
 
+const FEAT_RO: u64 = 1 << 5;
 const FEAT_BLOCK_SIZE: u64 = 1 << 6;
 const FEAT_FLUSH: u64 = 1 << 9;
 const FEAT_VIRTIO_VERSION_1: u64 = 1 << 32;
@@ -47,6 +48,7 @@ pub struct VirtioBlk<T: Transport, const N: usize> {
     region: Region,
     queue: &'static mut SplitQueue<N>,
     capacity: u64,
+    writable: bool,
     block_size: usize,
     // Device-visible data lives at stable workspace addresses, never in the
     // driver object or request locals. Descriptors use translated addresses.
@@ -92,6 +94,7 @@ impl<const N: usize> VirtioBlk<Mmio, N> {
             region,
             queue: unsafe { &mut *queue },
             capacity: 0,
+            writable: false,
             block_size: 0,
             request_header: unsafe { &mut *header },
             request_status: unsafe { &mut *status },
@@ -116,7 +119,7 @@ impl<const N: usize> VirtioBlk<Mmio, N> {
 
         let required_features = FEAT_VIRTIO_VERSION_1 | FEAT_FLUSH;
 
-        let supported_features = required_features | FEAT_BLOCK_SIZE;
+        let supported_features = required_features | FEAT_BLOCK_SIZE | FEAT_RO;
 
         self.negotiate_features(required_features, supported_features)?;
 
@@ -258,6 +261,7 @@ impl<T: Transport, const N: usize> VirtioBlk<T, N> {
             .map_err(|_| {
                 log::error!("virtio-blk: failed to set status FEATURES_OK");
             })?;
+        self.writable = common_feats & FEAT_RO == 0;
 
         Ok(())
     }
@@ -460,7 +464,14 @@ impl<T: Transport, const N: usize> VirtioBlk<T, N> {
         Ok(())
     }
 
+    pub fn writable(&self) -> bool {
+        self.writable
+    }
+
     pub fn submit_write(&mut self, block_idx: u64, buf: &[u8]) -> Result<(), ()> {
+        if !self.writable() {
+            return Err(());
+        }
         self.available()?;
         self.validate_buffer(&buf)?;
 

@@ -9,6 +9,7 @@ use alloc::{collections::VecDeque, vec::Vec};
 /// completion must either release the request or permanently reject new work
 /// while retaining any storage still accessible to hardware (as VirtioBlk does).
 pub trait Device {
+    fn writable(&self) -> bool;
     fn block_size(&self) -> usize;
     fn block_count(&self) -> u64;
     fn submit_read(&mut self, index: u64) -> Result<(), ()>;
@@ -19,6 +20,9 @@ pub trait Device {
 }
 
 impl<T: Transport, const N: usize> Device for VirtioBlk<T, N> {
+    fn writable(&self) -> bool {
+        self.writable()
+    }
     fn block_size(&self) -> usize {
         self.block_size()
     }
@@ -125,6 +129,9 @@ impl<D: Device> Cache<D> {
     pub fn block_count(&self) -> u64 {
         self.device.block_count()
     }
+    pub fn writable(&self) -> bool {
+        self.device.writable()
+    }
     pub fn has_dirty(&self) -> bool {
         self.entries.iter().any(|e| e.dirty)
     }
@@ -158,6 +165,9 @@ impl<D: Device> Cache<D> {
     }
     /// Acceptance into the FIFO is not completion or cache acceptance.
     pub fn write(&mut self, id: u64, index: u64, bytes: &[u8]) -> Result<(), ()> {
+        if !self.writable() {
+            return Err(());
+        }
         self.enqueue(id, Kind::Write(index), Some(bytes))
     }
     pub fn flush(&mut self, id: u64) -> Result<(), ()> {

@@ -6,6 +6,8 @@ pub const INFO: usize = CUSTOM_OPERATION_BIT | 0x400;
 pub const READ_BLOCK: usize = CUSTOM_OPERATION_BIT | 0x401;
 pub const WRITE_BLOCK: usize = CUSTOM_OPERATION_BIT | 0x402;
 pub const FLUSH: usize = CUSTOM_OPERATION_BIT | 0x403;
+pub const CAPABILITIES: usize = CUSTOM_OPERATION_BIT | 0x405;
+
 pub const POLL: usize = CUSTOM_OPERATION_BIT | 0x404;
 
 pub const DMA_WORKSPACE_BYTES: usize = 8192;
@@ -56,7 +58,7 @@ pub fn validate(message: &Message) -> Result<()> {
             block_index(a[0], a[3])?;
             a[2] != 0 && a[4..] == [0; 2]
         }
-        FLUSH => a == [0; 6],
+        FLUSH | CAPABILITIES => a == [0; 6],
         POLL => a[0] <= 1 && a[1..] == [0; 5],
         _ => return Err(Error::ENOSYS),
     };

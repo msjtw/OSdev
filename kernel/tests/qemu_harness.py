@@ -49,6 +49,7 @@ class QemuSession:
         boot_marker: str = "into the schedulervere",
         gdb_socket: Path | None = None,
         start_paused: bool = False,
+        read_only: bool = False,
     ) -> None:
         self.kernel = kernel
         self.image = image
@@ -58,6 +59,7 @@ class QemuSession:
         self.boot_marker = boot_marker
         self.gdb_socket = gdb_socket
         self.start_paused = start_paused
+        self.read_only = read_only
         self.process: subprocess.Popen[bytes] | None = None
         self._output: queue.Queue[bytes | None] = queue.Queue()
         self._reader: threading.Thread | None = None
@@ -92,7 +94,8 @@ class QemuSession:
             "-kernel",
             os.fspath(self.kernel),
             "-drive",
-            f"file={self.image},if=none,format=raw,id=rootfs",
+            f"file={self.image},if=none,format=raw,id=rootfs"
+            + (",readonly=on" if self.read_only else ""),
             "-device",
             "virtio-blk-device,drive=rootfs",
         ]
