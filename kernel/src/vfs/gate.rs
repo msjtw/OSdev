@@ -1,6 +1,6 @@
 use crate::{KERNEL, lock::IntMutex, process::{Process, ProcState}};
 
-pub(super) struct Gate(IntMutex<bool>);
+pub(crate) struct Gate(IntMutex<bool>);
 
 impl Gate {
     pub fn new() -> Self { Self(IntMutex::new(false)) }
@@ -23,7 +23,7 @@ impl Gate {
     }
 }
 
-pub(super) struct Guard<'a>(&'a Gate);
+pub(crate) struct Guard<'a>(&'a Gate);
 
 impl Drop for Guard<'_> {
     fn drop(&mut self) {

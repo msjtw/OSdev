@@ -1,5 +1,5 @@
 mod file;
-mod gate;
+pub(crate) mod gate;
 mod openfd;
 mod dev;
 mod proc;
