@@ -6,7 +6,7 @@ use crate::{
     process::{
         ForkError, Process,
     },
-    vfs::{self, NodeKind, VfsRequest, VfsResponse},
+    vfs::{self, NodeKind},
     virtmemory::{copy_in, copy_in_str, copy_out, copy_out_cont},
 };
 
@@ -154,13 +154,12 @@ pub fn sys_chdir(proc: &mut Process) {
             return;
         }
     };
-    match crate::fs::with_process(proc, || vfs::request(VfsRequest::Lookup { path: path.clone() })) {
-        Ok(VfsResponse::Node(node)) if node.kind == NodeKind::Directory => {
+    match vfs::lookup(proc, &path) {
+        Ok(node) if node.kind == NodeKind::Directory => {
             proc.cwd = Some(path);
             proc.trapframe.a0 = 0;
         }
-        Ok(VfsResponse::Node(_)) => proc.trapframe.a0 = Errno::ENOTDIR.into(),
-        Ok(_) => proc.trapframe.a0 = Errno::EIO.into(),
+        Ok(_) => proc.trapframe.a0 = Errno::ENOTDIR.into(),
         Err(error) => proc.trapframe.a0 = error.into(),
     }
 }

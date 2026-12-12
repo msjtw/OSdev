@@ -28,7 +28,23 @@ static void append_records(int child) {
         CHECK(SC(66, fd, (word)record, 3) == 3);
     exit_(0);
 }
+static void overwrite(void) {
+    long fd = open_("/overwrites", 0xc2);
+    CHECK(fd >= 0);
+    for (word i = 0; i < 3 * 4096; ++i) payload[i] = 'A';
+    CHECK(write_(fd, payload, 3 * 4096) == 3 * 4096);
+    CHECK(SC(62, fd, 7, 0) == 7 && write_(fd, "Z", 1) == 1);
+    CHECK(SC(62, fd, 4095, 0) == 4095 && write_(fd, "YZ", 2) == 2);
+    CHECK(SC(62, fd, 0, 0) == 0 && read_(fd, payload, 3 * 4096 + 1) == 3 * 4096);
+    for (word i = 0; i < 3 * 4096; ++i) {
+        char expected = i == 7 || i == 4096 ? 'Z' : (i == 4095 ? 'Y' : 'A');
+        CHECK(payload[i] == expected);
+    }
+    CHECK(SC(57, fd, 0, 0) == 0);
+}
+
 void _start(void) {
+    overwrite();
     long fd = open_("/checks", 0xc2);
     CHECK(fd >= 0);
     CHECK(open_("/checks", 0xc2) == -17);

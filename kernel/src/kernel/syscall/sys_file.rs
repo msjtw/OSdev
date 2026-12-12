@@ -296,7 +296,7 @@ pub fn sys_statx(proc: &mut Process) {
         }
     };
 
-    let metadata = match crate::fs::with_process(proc, || vfs::metadata(&path)) {
+    let metadata = match vfs::metadata(proc, &path) {
         Ok(metadata) => metadata,
         Err(error) => {
             proc.trapframe.a0 = error.into();

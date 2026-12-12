@@ -15,7 +15,6 @@ def candidate(tmp_path_factory):
     image = tmp_path_factory.mktemp("ext4-candidate") / "root.ext4"
     subprocess.run(
         [ROOT / "mkrootfs.sh", image],
-        env={**os.environ, "ROOTFS_PROFILE": "write-candidate"},
         check=True,
     )
     header = subprocess.check_output(
@@ -31,9 +30,9 @@ def candidate(tmp_path_factory):
 
 
 @pytest.mark.parametrize(("variant", "expected"), [
-    ("candidate", "write profile eligible"),
-    ("read-only-device", "write profile eligible"),
-    ("legacy", "write profile ineligible"),
+    ("candidate", "ext4: mounted root read-write"),
+    ("read-only-device", "ext4: mounted root read-only"),
+    ("legacy", "unsupported ext4 root image"),
 ])
 def test_ext4_mount(candidate, tmp_path, kernel_binary, variant, expected):
     image = tmp_path / "root.ext4"
@@ -49,6 +48,9 @@ def test_ext4_mount(candidate, tmp_path, kernel_binary, variant, expected):
     try:
         session.start()
         session._wait_for(expected.encode(), 60)
+        if variant == "legacy":
+            assert session.process.wait(timeout=10) == 0
+            return
         mode = "read-only" if variant == "read-only-device" else "writable"
         assert f"ext4: block device {mode}" in session.transcript
         session._wait_for(b"/ #", 60)
@@ -72,7 +74,7 @@ def test_ext4_mount(candidate, tmp_path, kernel_binary, variant, expected):
 
 
 def test_writable_syscalls(candidate, kernel_binary, tmp_path):
-    from test_fs_write_probe import free_blocks, install
+    from ext4_fixture import free_blocks, install
 
     binary = tmp_path / "ext4-write"
     obj = tmp_path / "ext4-write.o"

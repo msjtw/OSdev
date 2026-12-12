@@ -1,5 +1,4 @@
 use crate::cache::{Cache, Device};
-use alloc::collections::VecDeque;
 use serverlib::{
     abi::KERNEL_SENDER_ID,
     blk,
@@ -12,7 +11,6 @@ use serverlib::{
 
 pub struct Service<D: Device> {
     cache: Cache<D>,
-    replies: VecDeque<Option<usize>>,
     due: bool,
     periodic: bool,
 }
@@ -33,7 +31,6 @@ impl<D: Device> Service<D> {
     pub fn new(device: D) -> Result<Self> {
         Ok(Self {
             cache: Cache::new(device, 16).map_err(|_| Error::ENOMEM)?,
-            replies: VecDeque::new(),
             due: false,
             periodic: false,
         })
@@ -53,7 +50,12 @@ impl<D: Device> Service<D> {
             return Err(Error::EROFS);
         }
         match m.operation {
-            blk::CAPABILITIES => finish(&mut reply, request.id, Ok(usize::from(self.cache.writable())), None),
+            blk::CAPABILITIES => finish(
+                &mut reply,
+                request.id,
+                Ok(usize::from(self.cache.writable())),
+                None,
+            ),
             blk::INFO => finish(
                 &mut reply,
                 request.id,
@@ -71,31 +73,28 @@ impl<D: Device> Service<D> {
                 self.progress(&mut reply)?;
                 finish(&mut reply, request.id, Ok(0), None)
             }
+            blk::FLUSH => self
+                .cache
+                .flush(Some(request.id))
+                .map_err(|_| Error::ENOMEM),
             op => {
-                self.replies.try_reserve(1).map_err(|_| Error::ENOMEM)?;
-                if op == blk::FLUSH {
-                    self.cache.flush(0).map_err(|_| Error::ENOMEM)?;
-                } else {
-                    let index = blk::block_index(m.args[0], m.args[3])?;
-                    if m.args[2] != self.cache.block_size() || index >= self.cache.block_count() {
-                        return Err(Error::EINVAL);
-                    }
-                    index
-                        .checked_mul(self.cache.block_size() as u64)
-                        .ok_or(Error::EOVERFLOW)?;
-                    if op == blk::READ_BLOCK {
-                        self.cache
-                            .read(self.cache.block_size() as u64, index)
-                            .map_err(|_| Error::ENOMEM)?;
-                    } else {
-                        let bytes = copy_owned_payload(request.id, m.args[2], copy)?;
-                        self.cache
-                            .write(self.cache.block_size() as u64, index, &bytes)
-                            .map_err(|_| Error::ENOMEM)?;
-                    }
+                let index = blk::block_index(m.args[0], m.args[3])?;
+                if m.args[2] != self.cache.block_size() || index >= self.cache.block_count() {
+                    return Err(Error::EINVAL);
                 }
-                // Result lengths are carried separately from the cache's opaque tag.
-                self.replies.push_back(Some(request.id));
+                index
+                    .checked_mul(self.cache.block_size() as u64)
+                    .ok_or(Error::EOVERFLOW)?;
+                if op == blk::READ_BLOCK {
+                    self.cache
+                        .read(request.id, index)
+                        .map_err(|_| Error::ENOMEM)?;
+                } else {
+                    let bytes = copy_owned_payload(request.id, m.args[2], copy)?;
+                    self.cache
+                        .write(request.id, index, bytes)
+                        .map_err(|_| Error::ENOMEM)?;
+                }
                 Ok(())
             }
         }
@@ -106,23 +105,22 @@ impl<D: Device> Service<D> {
     ) -> Result<()> {
         if self.due && !self.periodic {
             if !self.cache.has_dirty() && !self.cache.last_flush_failed() {
-                if self.replies.is_empty() {
+                if !self.cache.has_requests() {
                     self.due = false;
                 }
-            } else if self.replies.try_reserve(1).is_ok() && self.cache.flush(0).is_ok() {
-                self.replies.push_back(None);
+            } else if self.cache.flush(None).is_ok() {
                 self.periodic = true;
                 self.due = false;
             }
         }
         while let Some(completion) = self.cache.progress() {
-            match self.replies.pop_front().expect("cache reply bookkeeping") {
+            match completion.id {
                 Some(id) => finish(
                     &mut reply,
                     id,
                     completion
                         .result
-                        .map(|_| completion.id as usize)
+                        .map(|_| completion.count)
                         .map_err(|_| Error::EIO),
                     if completion.data.is_empty() {
                         None

@@ -17,20 +17,23 @@ make -C busybox-1.38.0 -j"$(nproc)"
 The saved configuration builds a statically linked RV32 executable using musl.
 The binary is `busybox-1.38.0/busybox`.
 
-To create the kernel's rootfs image with programs from busybox (requires `mkfs.ext4` from e2fsprogs):
+To create the kernel's writable BusyBox root image (requires `mkfs.ext4` from
+e2fsprogs):
 
 ```sh
 ./kernel/mkrootfs.sh
 ```
 
-To build a separate image for the controlled ext4 write profile:
+The builder refuses to replace an existing image. To use a different image:
 
 ```sh
-ROOTFS_PROFILE=write-candidate ./kernel/mkrootfs.sh /path/to/new-root.ext4
+./kernel/mkrootfs.sh /path/to/new-root.ext4
+(cd kernel && ROOTFS_IMAGE=/path/to/new-root.ext4 cargo +nightly run --release)
 ```
 
-The output path must not already exist. The kernel recognizes the profile at
-mount time; the root remains read-only.
+The kernel expects this image format. Older journaled root images must be
+rebuilt or replaced with a new image. A supported image attached through a
+read-only block device still mounts read-only.
 
 
 ### Changing the configuration

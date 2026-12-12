@@ -31,10 +31,6 @@ use crate::process::trap::init_trap;
 use crate::process::trap::trampoline::{userret, uservec};
 use crate::virtmemory::{PAGESIZE, RAMEND};
 
-
-
-
-
 #[global_allocator]
 static HEAP_ALLOCATOR: allocator::LockedHeap<32> = allocator::LockedHeap::<32>::new();
 
@@ -173,14 +169,12 @@ fn init_bootstrap() -> ! {
         .blk_pid()
         .expect("BLK not configured");
     fs::mount_root(proc, blk_pid).expect("ext4 root mount failed");
-    #[cfg(feature = "fs-write-probe")]
-    fs::write_probe::run(proc).expect("ext4 write probe failed");
     proc.kexec_with_env(
         String::from("/bin/busybox"),
         vec!["busybox", "sh", "-i"],
         &["PWD=/"],
     )
-        .expect("failed to exec busybox");
+    .expect("failed to exec busybox");
     process::return_to_user(proc)
 }
 

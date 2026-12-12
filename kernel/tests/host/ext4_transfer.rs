@@ -61,15 +61,3 @@ fn check_full_range_before_io_and_stop_on_failure() {
     assert_eq!(disk.calls, [('w', 0), ('w', 1)]);
     assert_eq!(disk.bytes, [[1; 4], [0; 4], [0; 4], [0; 4]]);
 }
-
-#[test]
-fn io_failure_after_a_write_attempt_latches_across_operations() {
-    let state = transfer::WriteState::new();
-    assert_eq!(state.observe(Err::<(), _>("first read")), Err("first read"));
-    assert!(!state.faulted());
-    state.attempt();
-    assert_eq!(state.observe(Ok::<_, ()>(())), Ok(()));
-    assert_eq!(state.observe(Err::<(), _>("later I/O")), Err("later I/O"));
-    state.begin();
-    assert!(state.faulted());
-}

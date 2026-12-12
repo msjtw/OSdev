@@ -34,9 +34,6 @@ pub struct VfsNode {
     pub kind: NodeKind,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub struct VfsHandle(pub(super) usize);
-
 #[derive(Clone)]
 pub struct DirectoryEntry {
     pub inode: u64,

@@ -352,7 +352,7 @@ impl Process {
     pub fn kexec_with_env(&mut self, path: String, argv: Vec<&str>, env: &[&str]) -> Result<(), Errno> {
         Self::check_exec_args(&argv)?;
         let path = crate::vfs::resolve_path(self.cwd.as_deref().unwrap_or("/"), &path)?;
-        let img = crate::fs::with_process(self, || crate::vfs::read_all(&path))?;
+        let img = crate::vfs::read_all(self, &path)?;
         self.kexec_bytes_with_env(&img, argv, env)
     }
 

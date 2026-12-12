@@ -1,42 +1,4 @@
-use core::{
-    cmp::min,
-    sync::atomic::{AtomicBool, Ordering::Relaxed},
-};
-
-// The mount gate serializes operations; the atomics only provide shared
-// access to state from the device callbacks.
-pub(super) struct WriteState {
-    attempted: AtomicBool,
-    faulted: AtomicBool,
-}
-
-impl WriteState {
-    pub(super) const fn new() -> Self {
-        Self {
-            attempted: AtomicBool::new(false),
-            faulted: AtomicBool::new(false),
-        }
-    }
-
-    pub(super) fn begin(&self) {
-        self.attempted.store(false, Relaxed);
-    }
-
-    pub(super) fn attempt(&self) {
-        self.attempted.store(true, Relaxed);
-    }
-
-    pub(super) fn observe<T, E>(&self, result: Result<T, E>) -> Result<T, E> {
-        if result.is_err() && self.attempted.load(Relaxed) {
-            self.faulted.store(true, Relaxed);
-        }
-        result
-    }
-
-    pub(super) fn faulted(&self) -> bool {
-        self.faulted.load(Relaxed)
-    }
-}
+use core::cmp::min;
 
 pub(super) fn segments<E>(
     offset: u64,

@@ -11,7 +11,7 @@ import pytest
 
 from conftest import ROOT
 from qemu_harness import QemuSession
-from test_fs_write_probe import install
+from ext4_fixture import install
 
 pytestmark = pytest.mark.qemu
 PAYLOAD = b'A' * (96 * 1024) + b'final'
@@ -21,8 +21,7 @@ PAYLOAD = b'A' * (96 * 1024) + b'final'
 def base(tmp_path_factory):
     work = tmp_path_factory.mktemp("durability")
     image = work / "base.ext4"
-    subprocess.run([ROOT / "mkrootfs.sh", image], check=True,
-                   env={**os.environ, "ROOTFS_PROFILE": "write-candidate"})
+    subprocess.run([ROOT / "mkrootfs.sh", image], check=True)
     obj = work / "helper.o"
     binary = work / "helper"
     subprocess.run([
@@ -37,6 +36,7 @@ def base(tmp_path_factory):
                     "-m", "elf32lriscv", "-Ttext=0x10000", "--entry=_start", obj, "-o", binary], check=True)
     install(image, work, "durability-helper", binary.read_bytes())
     install(image, work, "source", PAYLOAD[:-5])
+    install(image, work, "sentinel", b"unchanged")
     return image
 
 
@@ -84,6 +84,8 @@ def test_ext4_durability(base, kernel_binary, tmp_path, boundary):
         result = rebooted.run("sha256sum /durable")
         assert result.status == 0 and hashlib.sha256(PAYLOAD).hexdigest() in result.output
         assert metadata(rebooted) == expected_metadata
+        sentinel = rebooted.run("sha256sum /sentinel")
+        assert sentinel.status == 0 and hashlib.sha256(b"unchanged").hexdigest() in sentinel.output
     except Exception:
         guest.close()
         rebooted.close()

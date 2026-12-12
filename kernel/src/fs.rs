@@ -1,34 +1,28 @@
 use alloc::{sync::Arc, vec, vec::Vec};
 
-#[cfg(feature = "fs-write-probe")]
-pub(crate) mod write_probe;
 mod transfer;
 
 use ext4_rs::{BLOCK_SIZE, BlockDevice as Ext4BlockDevice, Ext4};
 use spin::Once;
 
-use crate::{
-    errno::Errno,
-    vfs::gate::Gate,
-    servers::blk::client::Client,
-    process::Process,
-    log,
-};
+use crate::{errno::Errno, log, process::Process, servers::blk::client::Client, vfs::gate::Gate};
 
 static ROOT_FS: Once<Arc<Ext4>> = Once::new();
-static WRITE_ELIGIBLE: Once<bool> = Once::new();
 pub(crate) const ROOT_INODE: u32 = 2;
 
-pub(crate) fn root() -> Option<Arc<Ext4>> {
-    ROOT_FS.get().map(Arc::clone)
+pub(crate) fn with_root<T>(
+    proc: &mut Process,
+    operation: impl FnOnce(&Ext4) -> Result<T, Errno>,
+) -> Result<T, Errno> {
+    let fs = ROOT_FS.get().ok_or(Errno::ENOENT)?;
+    with_process(proc, || operation(fs))
 }
 
 static CLIENT: Once<Client> = Once::new();
 
 static MOUNT_GATE: Once<Gate> = Once::new();
-static WRITE_STATE: transfer::WriteState = transfer::WriteState::new();
 
-pub(crate) fn with_process<T>(proc: &mut Process, f: impl FnOnce() -> T) -> T {
+fn with_process<T>(proc: &mut Process, f: impl FnOnce() -> T) -> T {
     assert_eq!(proc.fs_caller, 0, "nested filesystem caller");
     assert_eq!(unsafe { crate::CPU.current }, proc as *mut Process);
     struct Scope<'a> {
@@ -38,15 +32,23 @@ pub(crate) fn with_process<T>(proc: &mut Process, f: impl FnOnce() -> T) -> T {
     impl<'a> Scope<'a> {
         fn new(proc: &'a mut Process) -> Self {
             let caller = proc as *mut Process;
-            unsafe { (*caller).fs_caller = caller as usize; }
-            Self { caller, _borrow: core::marker::PhantomData }
+            unsafe {
+                (*caller).fs_caller = caller as usize;
+            }
+            Self {
+                caller,
+                _borrow: core::marker::PhantomData,
+            }
         }
     }
     impl Drop for Scope<'_> {
-        fn drop(&mut self) { unsafe { (*self.caller).fs_caller = 0; } }
+        fn drop(&mut self) {
+            unsafe {
+                (*self.caller).fs_caller = 0;
+            }
+        }
     }
     let _gate = MOUNT_GATE.call_once(Gate::new).enter(proc);
-    WRITE_STATE.begin();
     let scope = Scope::new(proc);
     let result = f();
     drop(scope);
@@ -56,14 +58,7 @@ pub(crate) fn with_process<T>(proc: &mut Process, f: impl FnOnce() -> T) -> T {
 struct IpcExt4Device;
 
 pub(crate) fn root_writable() -> bool {
-    !cfg!(feature = "fs-write-probe") && WRITE_ELIGIBLE.get() == Some(&true) && !WRITE_STATE.faulted()
-}
-
-fn writes_enabled() -> bool {
-    #[cfg(feature = "fs-write-probe")]
-    return write_probe::writes_enabled();
-    #[cfg(not(feature = "fs-write-probe"))]
-    root_writable()
+    CLIENT.get().is_some_and(Client::writable)
 }
 
 fn le16(bytes: &[u8], offset: usize) -> u16 {
@@ -86,7 +81,9 @@ fn is_write_candidate(device: &IpcExt4Device) -> Result<bool, ()> {
 }
 
 impl IpcExt4Device {
-    fn with_client<T>(f: impl FnOnce(&Client, &mut Process) -> Result<T, Errno>) -> Result<T, Errno> {
+    fn with_client<T>(
+        f: impl FnOnce(&Client, &mut Process) -> Result<T, Errno>,
+    ) -> Result<T, Errno> {
         assert_eq!(unsafe { crate::CPU.interrupt_off_stack }, 0);
         let current = unsafe { crate::CPU.current };
         assert!(!current.is_null());
@@ -96,22 +93,24 @@ impl IpcExt4Device {
         f(CLIENT.get().ok_or(Errno::ENXIO)?, unsafe { &mut *caller })
     }
 
-    fn read_block(client: &Client, proc: &mut Process, index: u64, bytes: &mut [u8]) -> Result<(), Errno> {
-        WRITE_STATE.observe(client.read(proc, index, bytes))
-    }
-
     fn read_exact(&self, offset: usize) -> Result<Vec<u8>, Errno> {
         Self::with_client(|client, proc| {
             let geometry = client.geometry();
             let mut data = vec![0; BLOCK_SIZE];
             let mut block = vec![0; geometry.block_size as usize];
-            transfer::segments(offset as u64, data.len(), block.len(), geometry.block_count,
-                Errno::EINVAL, |index, within, range| {
-                    Self::read_block(client, proc, index, &mut block)?;
+            transfer::segments(
+                offset as u64,
+                data.len(),
+                block.len(),
+                geometry.block_count,
+                Errno::EINVAL,
+                |index, within, range| {
+                    client.read(proc, index, &mut block)?;
                     let count = range.len();
                     data[range].copy_from_slice(&block[within..within + count]);
                     Ok(())
-                })?;
+                },
+            )?;
             Ok(data)
         })
     }
@@ -120,12 +119,14 @@ impl IpcExt4Device {
 fn device_error(error: Errno) -> ext4_rs::Ext4Error {
     use ext4_rs::Errno as Ext;
     match error {
+        Errno::EIO => panic!("ext4 backing device I/O failed"),
         Errno::EINVAL => Ext::EINVAL,
         Errno::ENOMEM => Ext::ENOMEM,
         Errno::EROFS => Ext::EROFS,
         Errno::ENXIO => Ext::ENXIO,
         _ => Ext::EIO,
-    }.into()
+    }
+    .into()
 }
 
 impl Ext4BlockDevice for IpcExt4Device {
@@ -134,7 +135,7 @@ impl Ext4BlockDevice for IpcExt4Device {
     }
 
     fn write_offset(&self, offset: usize, data: &[u8]) -> Result<(), ext4_rs::Ext4Error> {
-        if !writes_enabled() || WRITE_STATE.faulted() {
+        if !root_writable() {
             return Err(ext4_rs::Errno::EROFS.into());
         }
         if data.is_empty() {
@@ -143,14 +144,18 @@ impl Ext4BlockDevice for IpcExt4Device {
         Self::with_client(|client, proc| {
             let geometry = client.geometry();
             let mut scratch = vec![0; geometry.block_size as usize];
-            transfer::write(proc, offset as u64, data, &mut scratch, geometry.block_count,
+            transfer::write(
+                proc,
+                offset as u64,
+                data,
+                &mut scratch,
+                geometry.block_count,
                 Errno::EINVAL,
-                |proc, index, bytes| Self::read_block(client, proc, index, bytes),
-                |proc, index, bytes| {
-                    WRITE_STATE.attempt();
-                    WRITE_STATE.observe(client.write(proc, index, bytes))
-                })
-        }).map_err(device_error)
+                |proc, index, bytes| client.read(proc, index, bytes),
+                |proc, index, bytes| client.write(proc, index, bytes),
+            )
+        })
+        .map_err(device_error)
     }
 }
 
@@ -174,18 +179,22 @@ pub(crate) fn flush_then(proc: &mut Process, complete: impl FnOnce()) -> Result<
 
 fn mount() -> Result<(), ()> {
     let device = IpcExt4Device;
-    let eligible = is_write_candidate(&device)?;
+    assert!(
+        is_write_candidate(&device)?,
+        "unsupported ext4 root image; rebuild it with mkrootfs.sh"
+    );
     let writable = CLIENT.get().ok_or(())?.writable();
-    log::info!("ext4: block device {}", if writable { "writable" } else { "read-only" });
+    log::info!(
+        "ext4: block device {}",
+        if writable { "writable" } else { "read-only" }
+    );
     let device: Arc<dyn Ext4BlockDevice> = Arc::new(device);
     let fs = Arc::new(Ext4::open(device).map_err(|_| ())?);
 
-    let entries = fs.dir_get_entries(ROOT_INODE).map_err(|_| ())?;
-    log::info!("ext4: mounted root with {} entries", entries.len());
-    WRITE_ELIGIBLE.call_once(|| eligible && writable);
-    log::info!("ext4: root {}; write profile {}",
-        if writes_enabled() { "read-write" } else { "read-only" },
-        if eligible { "eligible" } else { "ineligible" });
+    log::info!(
+        "ext4: mounted root {}",
+        if writable { "read-write" } else { "read-only" }
+    );
 
     ROOT_FS.call_once(|| fs);
     Ok(())

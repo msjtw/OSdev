@@ -68,14 +68,15 @@ enum Kind {
     Flush,
 }
 struct Request {
-    id: u64,
+    id: Option<usize>,
     kind: Kind,
     data: Vec<u8>,
 }
 
 /// Read completions own their data. Write/flush completions contain an empty buffer.
 pub struct Completion {
-    pub id: u64,
+    pub id: Option<usize>,
+    pub count: usize,
     pub result: Result<(), ()>,
     pub data: Vec<u8>,
 }
@@ -139,39 +140,45 @@ impl<D: Device> Cache<D> {
         self.last_flush_failed
     }
 
-    fn enqueue(&mut self, id: u64, kind: Kind, bytes: Option<&[u8]>) -> Result<(), ()> {
-        if let Kind::Read(index) | Kind::Write(index) = kind {
-            if index >= self.block_count() {
-                return Err(());
-            }
-        }
-        if bytes.is_some_and(|b| b.len() != self.block_size()) {
-            return Err(());
-        }
-        let mut data = if matches!(kind, Kind::Flush) {
-            Vec::new()
-        } else {
-            buffer(self.block_size())?
-        };
-        if let Some(bytes) = bytes {
-            data.copy_from_slice(bytes);
-        }
+    fn enqueue(&mut self, request: Request) -> Result<(), ()> {
         self.queue.try_reserve(1).map_err(|_| ())?;
-        self.queue.push_back(Request { id, kind, data });
+        self.queue.push_back(request);
         Ok(())
     }
-    pub fn read(&mut self, id: u64, index: u64) -> Result<(), ()> {
-        self.enqueue(id, Kind::Read(index), None)
-    }
-    /// Acceptance into the FIFO is not completion or cache acceptance.
-    pub fn write(&mut self, id: u64, index: u64, bytes: &[u8]) -> Result<(), ()> {
-        if !self.writable() {
+
+    pub fn read(&mut self, id: usize, index: u64) -> Result<(), ()> {
+        if index >= self.block_count() {
             return Err(());
         }
-        self.enqueue(id, Kind::Write(index), Some(bytes))
+        self.enqueue(Request {
+            id: Some(id),
+            kind: Kind::Read(index),
+            data: buffer(self.block_size())?,
+        })
     }
-    pub fn flush(&mut self, id: u64) -> Result<(), ()> {
-        self.enqueue(id, Kind::Flush, None)
+
+    /// Acceptance into the FIFO is not completion or cache acceptance.
+    pub fn write(&mut self, id: usize, index: u64, data: Vec<u8>) -> Result<(), ()> {
+        if !self.writable() || index >= self.block_count() || data.len() != self.block_size() {
+            return Err(());
+        }
+        self.enqueue(Request {
+            id: Some(id),
+            kind: Kind::Write(index),
+            data,
+        })
+    }
+
+    pub fn flush(&mut self, id: Option<usize>) -> Result<(), ()> {
+        self.enqueue(Request {
+            id,
+            kind: Kind::Flush,
+            data: Vec::new(),
+        })
+    }
+
+    pub fn has_requests(&self) -> bool {
+        !self.queue.is_empty()
     }
 
     fn touch(&mut self, index: usize) {
@@ -193,11 +200,13 @@ impl<D: Device> Cache<D> {
     }
     fn finish(&mut self, result: Result<(), ()>) -> Completion {
         let mut request = self.queue.pop_front().unwrap();
+        let count = request.data.len();
         if !matches!(request.kind, Kind::Read(_)) || result.is_err() {
             request.data.clear();
         }
         Completion {
             id: request.id,
+            count,
             result,
             data: request.data,
         }
